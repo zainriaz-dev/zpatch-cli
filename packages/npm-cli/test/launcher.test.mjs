@@ -137,6 +137,19 @@ test("gated launcher preflight, archive tamper, installed tamper, and archive bo
     assert.equal(doctor.code, 0, doctor.err);
     assert.equal(JSON.parse(doctor.out).installation, "missing");
 
+    const firstRun = await run([], env);
+    assert.equal(firstRun.code, 0, firstRun.err);
+    assert.match(firstRun.out, /Run `zpatch login`/);
+    assert.equal(firstRun.err, "");
+    const firstHelp = await run(["--help"], env);
+    assert.equal(firstHelp.code, 0, firstHelp.err);
+    assert.match(firstHelp.out, /Run `zpatch login`/);
+    const missingVersion = await run(["--version"], env);
+    assert.equal(missingVersion.code, 3);
+    assert.match(missingVersion.err, /Run `zpatch login`/);
+    assert.doesNotMatch(missingVersion.err, /ENOENT|credentials\.json/);
+    assert.equal(downloads, 0);
+
     advertisedSize = Number.MAX_SAFE_INTEGER;
     const disk = await run(["login"], env);
     assert.equal(disk.code, 3, disk.err);

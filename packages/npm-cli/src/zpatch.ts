@@ -396,7 +396,17 @@ async function main() {
     if (health === "invalid") process.exitCode = 3;
     return;
   }
-  const config = JSON.parse(await readFile(credentials, "utf8")) as Credentials;
+  const content = await readFile(credentials, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (content === null) {
+    const setup = "Run `zpatch login` to sign in and install zpatch. Then run `zpatch` again.";
+    if (args.length && !(args.length === 1 && ["--help", "-h"].includes(args[0]))) throw Error(setup);
+    console.log(setup);
+    return;
+  }
+  const config = JSON.parse(content) as Credentials;
   const executable = await installed(config, system.platform);
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !secureNames.test(key)));
   const child = spawn(executable, args, { stdio: "inherit", env: cleanEnv });

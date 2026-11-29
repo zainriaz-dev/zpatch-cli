@@ -15,6 +15,8 @@ zpatch --version
 
 Open the sign-in link on the same computer, sign in to zpatch, and approve access. The launcher detects your platform, downloads the matching bundle, and verifies its size and SHA-256 before installing it. You can [verify your email in zpatch](https://zpatch-auth.zainriaz.dev/account/email).
 
+Running `zpatch` before signing in shows the setup command. After installation, it opens the native CLI.
+
 ## Everyday commands
 
 | Command | What it does |
