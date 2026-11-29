@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { detectDevice, oauth } from "../build/zpatch.js";
+import { browserCommand, detectDevice, oauth } from "../build/zpatch.js";
 
 const launcher = fileURLToPath(new URL("../build/zpatch.js", import.meta.url));
 
@@ -41,33 +41,46 @@ test("interactive OAuth uses a loopback callback and S256 PKCE", async () => {
       res.writeHead(404).end();
     }
   });
-  const previous = console.error;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     origin = "http://127.0.0.1:" + server.address().port;
-    let confirm;
-    const pending = new Promise((resolve, reject) => { confirm = { resolve, reject }; });
-    console.error = line => {
-      authorization = new URL(line.split("\n").at(-1));
+    let callbackChecks;
+    const session = await oauth(new URL(origin), async url => {
+      authorization = url;
       const callback = new URL(redirectURI);
       const state = authorization.searchParams.get("state");
       callback.search = new URLSearchParams({ code: "fixture-code", state: "wrong-state", iss: origin }).toString();
-      fetch(callback).then(async rejected => {
+      callbackChecks = fetch(callback).then(async rejected => {
         assert.equal(rejected.status, 400);
         await rejected.text();
         callback.searchParams.set("state", state);
+        callback.searchParams.append("state", state);
+        const duplicate = await fetch(callback);
+        assert.equal(duplicate.status, 400);
+        await duplicate.text();
+        callback.searchParams.set("state", state);
         const approved = await fetch(callback);
         assert.equal(approved.status, 200);
-        await approved.text();
-      }).then(confirm.resolve, confirm.reject);
-    };
-    const [session] = await Promise.all([oauth(new URL(origin)), pending]);
+        assert.match(await approved.text(), /Approval received/);
+      });
+      return true;
+    });
+    await callbackChecks;
     assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
     assert.equal(session.token, "fixture-access");
   } finally {
-    console.error = previous;
     server.close();
   }
+});
+
+test("browser opening uses platform handlers and leaves SSH and headless sessions manual", () => {
+  const url = "https://example.invalid/authorize?one=1&two=2";
+  assert.deepEqual(browserCommand("win32", url, {}), ["rundll32.exe", "url.dll,FileProtocolHandler", url]);
+  assert.deepEqual(browserCommand("darwin", url, {}), ["open", url]);
+  assert.deepEqual(browserCommand("linux", url, { WAYLAND_DISPLAY: "wayland-0" }), ["xdg-open", url]);
+  assert.deepEqual(browserCommand("linux", url, { WSL_DISTRO_NAME: "Ubuntu" }), ["rundll32.exe", "url.dll,FileProtocolHandler", url]);
+  assert.equal(browserCommand("linux", url, {}), null);
+  assert.equal(browserCommand("win32", url, { SSH_CONNECTION: "connected" }), null);
 });
 
 test("OS, architecture and libc support matrix", () => {
@@ -135,12 +148,11 @@ test("gated launcher preflight, archive tamper, installed tamper, and archive bo
       ZPATCH_LICENSE: "fixture-license", ZPATCH_TOKEN: "", ZPATCH_VERSION: "" };
     const doctor = await run(["doctor"], env);
     assert.equal(doctor.code, 0, doctor.err);
-    assert.equal(JSON.parse(doctor.out).installation, "missing");
-
-    const firstRun = await run([], env);
-    assert.equal(firstRun.code, 0, firstRun.err);
-    assert.match(firstRun.out, /Run `zpatch login`/);
-    assert.equal(firstRun.err, "");
+    const report = JSON.parse(doctor.out);
+    assert.equal(report.installation, "missing");
+    assert.equal(report.os, process.platform);
+    assert.equal(report.arch, process.arch);
+    assert.ok(report.logical_cpus > 0 && report.memory_bytes > 0 && report.hardware_arch);
     const firstHelp = await run(["--help"], env);
     assert.equal(firstHelp.code, 0, firstHelp.err);
     assert.match(firstHelp.out, /Run `zpatch login`/);
@@ -151,8 +163,9 @@ test("gated launcher preflight, archive tamper, installed tamper, and archive bo
     assert.equal(downloads, 0);
 
     advertisedSize = Number.MAX_SAFE_INTEGER;
-    const disk = await run(["login"], env);
+    const disk = await run([], env);
     assert.equal(disk.code, 3, disk.err);
+    assert.match(disk.err, /Preparing zpatch/);
     assert.match(disk.err, /insufficient disk space/);
     assert.equal(downloads, 0);
 

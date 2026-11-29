@@ -13,15 +13,15 @@ zpatch login
 zpatch --version
 ```
 
-Open the sign-in link on the same computer, sign in to zpatch, and approve access. The launcher detects your platform, downloads the matching bundle, and verifies its size and SHA-256 before installing it. You can [verify your email in zpatch](https://zpatch-auth.zainriaz.dev/account/email).
+Running `zpatch` starts setup on first use and opens the native CLI after installation. The launcher opens your default browser for sign-in and also prints the link. Approve access there, then return to the same terminal to see sign-in, download, and verification progress. Use `zpatch login --no-browser` to open the link yourself. The browser must be able to reach the launcher’s loopback listener on the same computer. You can [verify your email in zpatch](https://zpatch-auth.zainriaz.dev/account/email).
 
-Running `zpatch` before signing in shows the setup command. After installation, it opens the native CLI.
+The launcher checks your system and install location, downloads the matching native bundle, and verifies its size and SHA-256 before installation.
 
 ## Everyday commands
 
 | Command | What it does |
 | --- | --- |
-| `zpatch doctor` | Shows your platform, free disk space, and whether the installed binary passes its checksum check. `missing` is expected before the first login. |
+| `zpatch doctor` | Reports the OS, Node.js and hardware architecture, available CPU threads, RAM, Linux libc, disk headroom, and installation integrity. `missing` is expected before the first login. |
 | `zpatch login` | Signs in through the browser and installs the current native release. |
 | `zpatch update` | Downloads and verifies the current native release. It reuses a valid sign-in when available. |
 | `zpatch --version` | Prints the installed native version, which can differ from the npm launcher version. |

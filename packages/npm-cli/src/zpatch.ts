@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile, realpath } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
+import { availableParallelism, homedir, machine, release, totalmem } from "node:os";
+import { constants } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Writable, Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -17,7 +18,7 @@ const bin = join(base, "bin");
 const credentials = join(base, "credentials.json");
 const sha256 = /^[0-9a-f]{64}$/;
 const versionPattern = /^[a-zA-Z0-9][\w.-]{0,63}$/;
-const secureNames = /^(?:BREVO_API_KEY|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_API_KEY|CLOUDFLARE_API_TOKEN|APPWRITE_API_KEY|ZPATCH_LICENSE|ZPATCH_SIGNING_KEY|ZPATCH_BRIDGE_SECRET|ZPATCH_GCS_.*)$/;
+const secureNames = /^(?:BREVO_API_KEY|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_API_KEY|CLOUDFLARE_API_TOKEN|APPWRITE_API_KEY|ZPATCH_LICENSE|ZPATCH_TOKEN|ZPATCH_SIGNING_KEY|ZPATCH_BRIDGE_SECRET|ZPATCH_GCS_.*)$/;
 const gatewayDefault = "https://usnode.zainriaz.dev";
 
 export function detectDevice(os: string, arch: string, glibc?: string, objects = "") {
@@ -98,7 +99,28 @@ async function privateInput(label: string) {
   finally { prompt.close(); process.stderr.write("\n"); }
 }
 
-export async function oauth(server: URL): Promise<Session> {
+export function browserCommand(platform: string, url: string, env: NodeJS.ProcessEnv) {
+  if (env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT) return null;
+  if (platform === "win32") return ["rundll32.exe", "url.dll,FileProtocolHandler", url];
+  if (platform === "darwin") return ["open", url];
+  if (env.WSL_DISTRO_NAME) return ["rundll32.exe", "url.dll,FileProtocolHandler", url];
+  if (env.DISPLAY || env.WAYLAND_DISPLAY) return ["xdg-open", url];
+  return null;
+}
+
+function openBrowser(url: URL): Promise<boolean> {
+  const command = browserCommand(process.platform, url.href, process.env);
+  if (!command) return Promise.resolve(false);
+  const [program, ...args] = command;
+  return new Promise(resolve => {
+    const child = spawn(program, args, { stdio: "ignore", windowsHide: true });
+    child.once("error", () => resolve(false));
+    child.once("spawn", () => resolve(true));
+    child.unref();
+  });
+}
+
+export async function oauth(server: URL, launchBrowser: ((url: URL) => Promise<boolean>) | false = openBrowser): Promise<Session> {
   const resource = new URL("/mcp", server).href;
   const prm = await jsonRequest(new URL("/.well-known/oauth-protected-resource/mcp", server));
   if (prm.resource !== resource || typeof prm.authorization_servers?.[0] !== "string")
@@ -120,20 +142,29 @@ export async function oauth(server: URL): Promise<Session> {
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   let receive: ((code: string) => void) | undefined;
   let decline: ((error: Error) => void) | undefined;
+  let accepted = false;
   const callback = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    const valid = request.method === "GET" && request.headers.host === callbackHost &&
-      url.pathname === "/callback" && url.searchParams.get("state") === state && url.searchParams.get("iss") === issuer.origin;
-    const code = url.searchParams.get("code");
+    const url = new URL("http://127.0.0.1/" + (request.url ?? "").replace(/^\/+/, ""));
+    const valid = request.method === "GET" && request.headers.host === callbackHost && !accepted && receive &&
+      url.pathname === "/callback" && url.searchParams.getAll("state").length === 1 &&
+      url.searchParams.get("state") === state && url.searchParams.getAll("iss").length === 1 &&
+      url.searchParams.get("iss") === issuer.origin;
+    const codes = url.searchParams.getAll("code");
     response.setHeader("Connection", "close");
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "text/plain; charset=utf-8");
     if (!valid) {
       response.writeHead(400).end("Invalid callback.");
-    } else if (!code) {
+    } else if (!codes.length && url.searchParams.has("error")) {
+      accepted = true;
       response.writeHead(400).end("Sign-in was not completed. Return to the terminal.");
       decline?.(Error("sign-in denied"));
+    } else if (codes.length !== 1 || !codes[0] || url.searchParams.has("error")) {
+      response.writeHead(400).end("Invalid callback.");
     } else {
-      response.writeHead(200).end("Sign-in received. Return to the terminal.");
-      receive?.(code);
+      accepted = true;
+      response.writeHead(200).end("Approval received. Return to your terminal to see download and verification progress.");
+      receive?.(codes[0]);
     }
   });
   let callbackHost = "";
@@ -157,11 +188,17 @@ export async function oauth(server: URL): Promise<Session> {
       response_type: "code", scope: "zpatch:read", code_challenge: challenge, code_challenge_method: "S256",
     }).toString();
     const code = await new Promise<string>((accept, reject) => {
-      const timer = setTimeout(() => reject(Error("browser sign-in timed out")), 180_000);
+      const timer = setTimeout(() => reject(Error("Browser approval did not reach this terminal. Open the link on the same machine and network namespace, then retry `zpatch login`.")), 180_000);
       receive = value => { clearTimeout(timer); accept(value); };
       decline = error => { clearTimeout(timer); reject(error); };
-      console.error("Open this address to sign in:\n" + authorize.href);
+      if (launchBrowser) {
+        void launchBrowser(authorize).catch(() => false).then(opened => {
+          if (!accepted) console.error(opened ? "Opened your default browser. Waiting for approval." : "Open the link on this machine to approve. Waiting for approval.");
+        });
+      }
+      console.error("Sign-in link for this terminal:\n" + authorize.href);
     });
+    console.error("Browser approval received. Completing sign-in…");
     const session = await jsonRequest(oauthEndpoint(metadata.token_endpoint), {
       method: "POST", body: new URLSearchParams({
         grant_type: "authorization_code", client_id: registration.client_id, code,
@@ -172,16 +209,16 @@ export async function oauth(server: URL): Promise<Session> {
       throw Error("invalid OAuth token response");
     return { token: session.access_token, expires: Math.floor(Date.now() / 1000) + session.expires_in };
   } finally {
-    callback.closeAllConnections();
     callback.close();
+    callback.closeIdleConnections();
   }
 }
 
-async function authenticate(server: URL, saved?: Credentials): Promise<Session> {
+async function authenticate(server: URL, saved?: Credentials, noBrowser = false): Promise<Session> {
   if (process.env.ZPATCH_TOKEN) return { token: process.env.ZPATCH_TOKEN, expires: 0 };
   if (saved?.gateway === server.origin && saved.expires > Date.now() / 1000 + 10)
     return { token: saved.token, expires: saved.expires };
-  if (!loopback(server) && !process.env.ZPATCH_LICENSE) return oauth(server);
+  if (!loopback(server) && !process.env.ZPATCH_LICENSE) return oauth(server, noBrowser ? false : openBrowser);
   const license = process.env.ZPATCH_LICENSE || await privateInput("License: ");
   const session = await jsonRequest(new URL("/auth/login", server), post({ license }));
   if (typeof session.token !== "string" || !Number.isFinite(session.expires))
@@ -298,12 +335,29 @@ async function extractBundle(path: string, destination: string, limit: number) {
   }
 }
 
-async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: Credentials) {
+async function installDirectory() {
+  let current = base;
+  for (;;) {
+    try {
+      await access(current, constants.F_OK);
+      return current;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || current === dirname(current)) throw error;
+      current = dirname(current);
+    }
+  }
+}
+
+async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: Credentials, noBrowser = false) {
   const { platform, arch } = deviceInfo;
   const server = endpoint(process.env.ZPATCH_GATEWAY || saved?.gateway || gatewayDefault);
-  const session = await authenticate(server, saved);
   const requested = process.env.ZPATCH_VERSION;
   if (requested && !versionPattern.test(requested)) throw Error("invalid version");
+  const directory = await installDirectory();
+  await access(directory, constants.W_OK);
+  await checkSpace(directory, 16n << 20n);
+  console.error(`Preparing zpatch for ${platform}${deviceInfo.libc ? ` (${deviceInfo.libc})` : ""} with Node.js ${process.versions.node}.`);
+  const session = await authenticate(server, saved, noBrowser);
   const release = requested ? "/releases/" + platform + "/" + requested : "/releases/latest?platform=" + platform;
   const meta = await jsonRequest(new URL(release, server), { headers: { Authorization: "Bearer " + session.token } });
   const size = meta.size_bytes ?? meta.bytes;
@@ -321,6 +375,7 @@ async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: C
   await privateDirectory(bin);
   await checkSpace(bin, BigInt(size) + BigInt(unpacked) + BigInt(16 << 20));
   const url = downloadURL(meta.url, server);
+  console.error(`Downloading zpatch ${version} for ${platform} (${(size / 1048576).toFixed(1)} MiB)…`);
   const locked = await mkdtemp(join(bin, "release-"));
   const stage = await mkdtemp(join(bin, ".download-")).catch(async error => {
     await rm(locked, { recursive: true, force: true });
@@ -337,18 +392,24 @@ async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: C
       throw Error("download failed");
     }
     const hash = createHash("sha256");
-    let received = 0;
+    let received = 0, reported = 0;
     const meter = new Transform({
       transform(chunk, _encoding, done) {
         received += chunk.length;
         if (received > size) return done(Error("oversized download"));
         hash.update(chunk);
+        const progress = Math.floor(received * 100 / size);
+        if (process.stderr.isTTY && progress >= reported + 10 && progress < 100) {
+          reported = progress;
+          console.error(`Downloaded ${progress}%`);
+        }
         done(null, chunk);
       },
     });
     await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), meter,
                    createWriteStream(tmp, { flags: "wx", mode: 0o700 }));
     if (received !== size || hash.digest("hex") !== meta.sha256) throw Error("binary SHA-256 mismatch");
+    console.error("Download verified. Installing zpatch…");
 
     const executable = join(locked, process.platform === "win32" ? "zpatch.exe" : "zpatch");
     if (isBundle) await extractBundle(tmp, locked, unpacked);
@@ -381,35 +442,42 @@ async function installed(config: Credentials, platform: string) {
 }
 
 async function main() {
+  if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Install Node.js 22 or newer to run zpatch.");
   const args = process.argv.slice(2);
   const system = await device();
-  if (args[0] === "login") return install(system);
+  const noBrowser = args.length === 1 && args[0] === "--no-browser" ||
+    args.length === 2 && ["login", "update"].includes(args[0]) && args[1] === "--no-browser";
+  if (args[0] === "login") return install(system, undefined, noBrowser);
   if (args[0] === "update") {
     const saved = await readFile(credentials, "utf8").then(content => JSON.parse(content)).catch(() => undefined);
-    return install(system, saved);
+    return install(system, saved, noBrowser);
   }
   if (args[0] === "doctor") {
-    const directory = await lstat(base).then(() => base).catch(() => dirname(base));
+    const directory = await installDirectory();
     const space = await statfs(directory, { bigint: true });
+    const writable = await access(directory, constants.W_OK).then(() => true, () => false);
     const health = await readFile(credentials, "utf8").then(content => installed(JSON.parse(content), system.platform)).then(() => "verified").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "missing" : "invalid");
-    console.log(JSON.stringify({ ...system, free_bytes: (space.bavail * space.bsize).toString(), installation: health }));
+    console.log(JSON.stringify({ ...system, os: process.platform, os_release: release(), hardware_arch: machine(),
+      node_version: process.versions.node, logical_cpus: availableParallelism(), memory_bytes: totalmem(),
+      free_bytes: (space.bavail * space.bsize).toString(), install_directory_writable: writable, installation: health }));
     if (health === "invalid") process.exitCode = 3;
     return;
   }
-  const content = await readFile(credentials, "utf8").catch((error: NodeJS.ErrnoException) => {
+  let content = await readFile(credentials, "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
   if (content === null) {
     const setup = "Run `zpatch login` to sign in and install zpatch. Then run `zpatch` again.";
-    if (args.length && !(args.length === 1 && ["--help", "-h"].includes(args[0]))) throw Error(setup);
-    console.log(setup);
-    return;
+    if (args.length === 1 && ["--help", "-h"].includes(args[0])) return console.log(setup);
+    if (args.length && !noBrowser) throw Error(setup);
+    await install(system, undefined, noBrowser);
+    content = await readFile(credentials, "utf8");
   }
   const config = JSON.parse(content) as Credentials;
   const executable = await installed(config, system.platform);
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !secureNames.test(key)));
-  const child = spawn(executable, args, { stdio: "inherit", env: cleanEnv });
+  const child = spawn(executable, noBrowser ? [] : args, { stdio: "inherit", env: cleanEnv });
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
   process.exitCode = await new Promise<number>((resolveExit, reject) => {
     child.once("error", reject);
