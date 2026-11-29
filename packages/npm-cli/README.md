@@ -13,7 +13,11 @@ zpatch login
 zpatch --version
 ```
 
-Running `zpatch` starts setup on first use and opens the native CLI after installation. The launcher opens your default browser for sign-in and also prints the link. Approve access there, then return to the same terminal to see sign-in, download, and verification progress. Use `zpatch login --no-browser` to open the link yourself. The browser must be able to reach the launcher’s loopback listener on the same computer. You can [verify your email in zpatch](https://zpatch-auth.zainriaz.dev/account/email).
+The first interactive sign-in opens setup after the download is verified. Choose local archives, an SSH connection, or MCP node deployment. Later runs of bare `zpatch` open the cockpit overview. Type `/setup` to revisit the choices.
+
+On your computer, the launcher opens your default browser and waits for approval. Over SSH or on a headless server, it prints a link you can open on another device. Approve access, choose **Copy authorization code**, and paste it into the waiting terminal. The code works once and expires in five minutes. The approval page can also send the code to your verified email when email delivery is available. [Verify your zpatch email](https://zpatch-auth.zainriaz.dev/account/email)
+
+Use `zpatch login --copy-code` to select the copy-and-paste flow on your computer, or add `--no-browser` to open the sign-in link yourself. If an automatic callback fails, paste the full URL from that browser tab into the waiting terminal when prompted.
 
 The launcher checks your system and install location, downloads the matching native bundle, and verifies its size and SHA-256 before installation.
 

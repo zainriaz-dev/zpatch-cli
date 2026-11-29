@@ -88,14 +88,22 @@ function post(payload: Record<string, unknown>): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };
 }
 
-async function privateInput(label: string) {
+async function privateInput(label: string, signal?: AbortSignal) {
   if (!process.stdin.isTTY) throw Error("set ZPATCH_TOKEN or ZPATCH_LICENSE for unattended login");
   process.stderr.write(label);
   const prompt = createInterface({
     input: process.stdin, terminal: true,
     output: new Writable({ write(_chunk, _encoding, done) { done(); } }),
   });
-  try { return await prompt.question(""); }
+  const cancelled = new AbortController();
+  prompt.once("SIGINT", () => cancelled.abort());
+  prompt.once("close", () => cancelled.abort());
+  try {
+    return await prompt.question("", { signal: signal ? AbortSignal.any([signal, cancelled.signal]) : cancelled.signal });
+  } catch (error) {
+    if (cancelled.signal.aborted && !signal?.aborted) throw Error("Sign-in cancelled.");
+    throw error;
+  }
   finally { prompt.close(); process.stderr.write("\n"); }
 }
 
@@ -120,7 +128,41 @@ function openBrowser(url: URL): Promise<boolean> {
   });
 }
 
-export async function oauth(server: URL, launchBrowser: ((url: URL) => Promise<boolean>) | false = openBrowser): Promise<Session> {
+export function terminalCode(input: string, redirect: URL, issuer: string, state: string): string | undefined {
+  const value = input.trim();
+  if (value.length > 2048) return;
+  try {
+    if (redirect.protocol === "https:") {
+      if (!/^[A-Za-z0-9_-]+$/.test(value)) return;
+      const result = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+      if (result?.iss === issuer && result?.state === state && typeof result?.code === "string" &&
+          /^[A-Za-z0-9_-]{43}$/.test(result.code)) return result.code;
+    } else {
+      const url = new URL(value);
+      if (url.origin === redirect.origin && url.pathname === redirect.pathname && !url.username && !url.password &&
+          !url.hash && !url.searchParams.has("error") &&
+          url.searchParams.getAll("state").length === 1 && url.searchParams.get("state") === state &&
+          url.searchParams.getAll("iss").length === 1 && url.searchParams.get("iss") === issuer &&
+          url.searchParams.getAll("code").length === 1) {
+        const code = url.searchParams.get("code");
+        if (code && /^[A-Za-z0-9_-]{43}$/.test(code)) return code;
+      }
+    }
+  } catch { /* Ask for a code from the current sign-in attempt. */ }
+}
+
+async function readTerminalCode(redirect: URL, issuer: string, state: string, signal: AbortSignal) {
+  const manual = redirect.protocol === "https:";
+  for (;;) {
+    const input = await privateInput(manual ? "Paste authorization code (hidden), then press Enter: " :
+      "If the browser cannot return here, paste the full callback URL (hidden), then press Enter: ", signal);
+    const code = terminalCode(input, redirect, issuer, state);
+    if (code) return code;
+    console.error("That response does not match this sign-in. Copy it from the browser or verified email for this terminal.");
+  }
+}
+
+export async function oauth(server: URL, launchBrowser: ((url: URL) => Promise<boolean>) | false = openBrowser, forceCode = false): Promise<Session> {
   const resource = new URL("/mcp", server).href;
   const prm = await jsonRequest(new URL("/.well-known/oauth-protected-resource/mcp", server));
   if (prm.resource !== resource || typeof prm.authorization_servers?.[0] !== "string")
@@ -140,6 +182,12 @@ export async function oauth(server: URL, launchBrowser: ((url: URL) => Promise<b
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
+  if (forceCode && !process.stdin.isTTY) throw Error("Copy-code sign-in requires an interactive terminal.");
+  const remote = process.stdin.isTTY && !browserCommand(process.platform, issuer.href, process.env);
+  let redirect: URL;
+  const handoff = metadata.zpatch_terminal_redirect_uri;
+  const manual = (forceCode || remote) && handoff !== undefined;
+  if (forceCode && !manual) throw Error("This sign-in server does not support copy-code sign-in.");
   let receive: ((code: string) => void) | undefined;
   let decline: ((error: Error) => void) | undefined;
   let accepted = false;
@@ -169,40 +217,56 @@ export async function oauth(server: URL, launchBrowser: ((url: URL) => Promise<b
   });
   let callbackHost = "";
   try {
-    await new Promise<void>((ready, fail) => {
-      callback.once("error", fail);
-      callback.listen(0, "127.0.0.1", ready);
-    });
-    const address = callback.address();
-    if (!address || typeof address === "string") throw Error("cannot start OAuth callback");
-    callbackHost = "127.0.0.1:" + address.port;
-    const redirect = "http://" + callbackHost + "/callback";
+    if (manual) {
+      redirect = oauthEndpoint(handoff);
+      if (redirect.protocol !== "https:" || redirect.pathname !== "/cli/terminal" || redirect.search)
+        throw Error("unexpected terminal sign-in endpoint");
+    } else {
+      await new Promise<void>((ready, fail) => {
+        callback.once("error", fail);
+        callback.listen(0, "127.0.0.1", ready);
+      });
+      const address = callback.address();
+      if (!address || typeof address === "string") throw Error("cannot start OAuth callback");
+      callbackHost = "127.0.0.1:" + address.port;
+      redirect = new URL("http://" + callbackHost + "/callback");
+    }
     const registration = await jsonRequest(oauthEndpoint(metadata.registration_endpoint), post({
-      client_name: "zpatch launcher", redirect_uris: [redirect], token_endpoint_auth_method: "none",
+      client_name: "zpatch launcher", redirect_uris: [redirect.href], token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"], response_types: ["code"],
     }));
     if (typeof registration.client_id !== "string") throw Error("OAuth registration rejected");
     const authorize = oauthEndpoint(metadata.authorization_endpoint);
     authorize.search = new URLSearchParams({
-      client_id: registration.client_id, redirect_uri: redirect, resource, state,
+      client_id: registration.client_id, redirect_uri: redirect.href, resource, state,
       response_type: "code", scope: "zpatch:read", code_challenge: challenge, code_challenge_method: "S256",
     }).toString();
-    const code = await new Promise<string>((accept, reject) => {
-      const timer = setTimeout(() => reject(Error("Browser approval did not reach this terminal. Open the link on the same machine and network namespace, then retry `zpatch login`.")), 180_000);
-      receive = value => { clearTimeout(timer); accept(value); };
-      decline = error => { clearTimeout(timer); reject(error); };
-      if (launchBrowser) {
-        void launchBrowser(authorize).catch(() => false).then(opened => {
-          if (!accepted) console.error(opened ? "Opened your default browser. Waiting for approval." : "Open the link on this machine to approve. Waiting for approval.");
-        });
-      }
-      console.error("Sign-in link for this terminal:\n" + authorize.href);
-    });
+    console.error("Sign-in link for this terminal:\n" + authorize.href);
+    if (manual) console.error("Open the link on any device and approve access. Copy the code shown after approval.");
+    const input = new AbortController();
+    const waiting = new Promise<string>((accept, reject) => { receive = accept; decline = reject; });
+    const timer = setTimeout(() => decline?.(Error("Sign-in timed out. Start a new attempt with `zpatch login`.")),
+      manual ? 10 * 60_000 : 180_000);
+    if (launchBrowser && !(manual && remote)) {
+      void launchBrowser(authorize).catch(() => false).then(opened => {
+        if (!accepted && !input.signal.aborted)
+          console.error(opened ? "Opened your default browser. Waiting for approval." : "Open the sign-in link to approve.");
+      });
+    }
+    let code: string;
+    try {
+      code = await (process.stdin.isTTY ?
+        Promise.race([waiting, readTerminalCode(redirect, issuer.origin, state, input.signal)]) : waiting);
+    } finally {
+      accepted = true;
+      clearTimeout(timer);
+      input.abort();
+    }
     console.error("Browser approval received. Completing sign-in…");
     const session = await jsonRequest(oauthEndpoint(metadata.token_endpoint), {
       method: "POST", body: new URLSearchParams({
         grant_type: "authorization_code", client_id: registration.client_id, code,
-        redirect_uri: redirect, resource, code_verifier: verifier,
+        redirect_uri: redirect.href, resource, code_verifier: verifier,
       }),
     });
     if (typeof session.access_token !== "string" || !Number.isFinite(session.expires_in))
@@ -214,11 +278,11 @@ export async function oauth(server: URL, launchBrowser: ((url: URL) => Promise<b
   }
 }
 
-async function authenticate(server: URL, saved?: Credentials, noBrowser = false): Promise<Session> {
+async function authenticate(server: URL, saved?: Credentials, noBrowser = false, forceCode = false): Promise<Session> {
   if (process.env.ZPATCH_TOKEN) return { token: process.env.ZPATCH_TOKEN, expires: 0 };
   if (saved?.gateway === server.origin && saved.expires > Date.now() / 1000 + 10)
     return { token: saved.token, expires: saved.expires };
-  if (!loopback(server) && !process.env.ZPATCH_LICENSE) return oauth(server, noBrowser ? false : openBrowser);
+  if (!loopback(server) && !process.env.ZPATCH_LICENSE) return oauth(server, noBrowser ? false : openBrowser, forceCode);
   const license = process.env.ZPATCH_LICENSE || await privateInput("License: ");
   const session = await jsonRequest(new URL("/auth/login", server), post({ license }));
   if (typeof session.token !== "string" || !Number.isFinite(session.expires))
@@ -348,7 +412,7 @@ async function installDirectory() {
   }
 }
 
-async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: Credentials, noBrowser = false) {
+async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: Credentials, noBrowser = false, forceCode = false) {
   const { platform, arch } = deviceInfo;
   const server = endpoint(process.env.ZPATCH_GATEWAY || saved?.gateway || gatewayDefault);
   const requested = process.env.ZPATCH_VERSION;
@@ -357,7 +421,7 @@ async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: C
   await access(directory, constants.W_OK);
   await checkSpace(directory, 16n << 20n);
   console.error(`Preparing zpatch for ${platform}${deviceInfo.libc ? ` (${deviceInfo.libc})` : ""} with Node.js ${process.versions.node}.`);
-  const session = await authenticate(server, saved, noBrowser);
+  const session = await authenticate(server, saved, noBrowser, forceCode);
   const release = requested ? "/releases/" + platform + "/" + requested : "/releases/latest?platform=" + platform;
   const meta = await jsonRequest(new URL(release, server), { headers: { Authorization: "Bearer " + session.token } });
   const size = meta.size_bytes ?? meta.bytes;
@@ -506,12 +570,22 @@ async function main() {
   const args = process.argv.slice(2);
   if (args[0] === "config") return archiveConfig(args.slice(1));
   const system = await device();
-  const noBrowser = args.length === 1 && args[0] === "--no-browser" ||
-    args.length === 2 && ["login", "update"].includes(args[0]) && args[1] === "--no-browser";
-  if (args[0] === "login") return install(system, undefined, noBrowser);
+  const login = args[0] === "login";
+  const installFlags = login || args[0] === "update" ? args.slice(1) : args;
+  const installOnlyFlags = installFlags.length > 0 && installFlags.every(arg => arg === "--no-browser" || arg === "--copy-code");
+  const noBrowser = installOnlyFlags && installFlags.includes("--no-browser");
+  const forceCode = installOnlyFlags && installFlags.includes("--copy-code");
+  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+  let onboard = false;
+  if (login) {
+    if (installFlags.length && !installOnlyFlags) throw Error("Usage: zpatch login [--no-browser] [--copy-code]");
+    await install(system, undefined, noBrowser, forceCode);
+    if (!interactive) return;
+    onboard = true;
+  }
   if (args[0] === "update") {
     const saved = await readFile(credentials, "utf8").then(content => JSON.parse(content)).catch(() => undefined);
-    return install(system, saved, noBrowser);
+    return install(system, saved, noBrowser, forceCode);
   }
   if (args[0] === "doctor") {
     const directory = await installDirectory();
@@ -531,14 +605,15 @@ async function main() {
   if (content === null) {
     const setup = "Run `zpatch login` to sign in and install zpatch. Then run `zpatch` again.";
     if (args.length === 1 && ["--help", "-h"].includes(args[0])) return console.log(setup);
-    if (args.length && !noBrowser) throw Error(setup);
-    await install(system, undefined, noBrowser);
+    if (args.length && !installOnlyFlags) throw Error(setup);
+    await install(system, undefined, noBrowser, forceCode);
+    onboard = interactive;
     content = await readFile(credentials, "utf8");
   }
   const config = JSON.parse(content) as Credentials;
   const executable = await installed(config, system.platform);
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !secureNames.test(key)));
-  const child = spawn(executable, noBrowser ? [] : args, { stdio: "inherit", env: cleanEnv });
+  const child = spawn(executable, onboard ? ["onboard"] : installOnlyFlags ? [] : args, { stdio: "inherit", env: cleanEnv });
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
   process.exitCode = await new Promise<number>((resolveExit, reject) => {
     child.once("error", reject);

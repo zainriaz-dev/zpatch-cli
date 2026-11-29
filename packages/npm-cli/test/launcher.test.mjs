@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { browserCommand, detectDevice, oauth } from "../build/zpatch.js";
+import { browserCommand, detectDevice, oauth, terminalCode } from "../build/zpatch.js";
 
 const launcher = fileURLToPath(new URL("../build/zpatch.js", import.meta.url));
 
@@ -81,6 +81,29 @@ test("browser opening uses platform handlers and leaves SSH and headless session
   assert.deepEqual(browserCommand("linux", url, { WSL_DISTRO_NAME: "Ubuntu" }), ["rundll32.exe", "url.dll,FileProtocolHandler", url]);
   assert.equal(browserCommand("linux", url, {}), null);
   assert.equal(browserCommand("win32", url, { SSH_CONNECTION: "connected" }), null);
+});
+
+test("pasted authorization responses must match the current issuer and terminal", () => {
+  const issuer = "https://auth.example.test";
+  const state = "current-terminal";
+  const code = "a".repeat(43);
+  const redirect = new URL(issuer + "/cli/terminal");
+  const encode = (data) => Buffer.from(JSON.stringify(data)).toString("base64url");
+  const valid = { iss: issuer, state, code };
+  assert.equal(terminalCode(encode(valid), redirect, issuer, state), code);
+  assert.equal(terminalCode(encode({ ...valid, state: "stale" }), redirect, issuer, state), undefined);
+  assert.equal(terminalCode(encode({ ...valid, iss: "https://other.example.test" }), redirect, issuer, state), undefined);
+  assert.equal(terminalCode(encode({ ...valid, code: "short" }), redirect, issuer, state), undefined);
+
+  const loopback = new URL("http://127.0.0.1:34567/callback");
+  const url = new URL(loopback);
+  url.search = new URLSearchParams(valid).toString();
+  assert.equal(terminalCode(url.href, loopback, issuer, state), code);
+  url.searchParams.append("code", code);
+  assert.equal(terminalCode(url.href, loopback, issuer, state), undefined);
+  url.searchParams.set("code", code);
+  url.port = "34568";
+  assert.equal(terminalCode(url.href, loopback, issuer, state), undefined);
 });
 
 test("OS, architecture and libc support matrix", () => {
