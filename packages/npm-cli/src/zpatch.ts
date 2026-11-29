@@ -614,6 +614,7 @@ async function main() {
   const config = JSON.parse(content) as Credentials;
   const executable = await installed(config, system.platform);
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !secureNames.test(key)));
+  cleanEnv.ZPATCH_BINARY_SHA256 ||= config.sha256;
   const child = spawn(executable, onboard ? ["onboard"] : installOnlyFlags ? [] : args, { stdio: "inherit", env: cleanEnv });
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
   process.exitCode = await new Promise<number>((resolveExit, reject) => {

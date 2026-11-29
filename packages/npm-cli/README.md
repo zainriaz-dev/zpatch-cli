@@ -15,6 +15,8 @@ zpatch --version
 
 The first interactive sign-in opens setup after the download is verified. Choose local archives, an SSH connection, or MCP node deployment. Later runs of bare `zpatch` open the cockpit overview. Type `/setup` to revisit the choices.
 
+To deploy a Linux MCP node, choose **Deploy an MCP node** and open the setup link. Sign in with your Appwrite account, choose a Team, and approve the node endpoint in your browser when the wizard asks. The Team and provider settings go back to the terminal automatically.
+
 On your computer, the launcher opens your default browser and waits for approval. Over SSH or on a headless server, it prints a link you can open on another device. Approve access, choose **Copy authorization code**, and paste it into the waiting terminal. The code works once and expires in five minutes. The approval page can also send the code to your verified email when email delivery is available. [Verify your zpatch email](https://zpatch-auth.zainriaz.dev/account/email)
 
 Use `zpatch login --copy-code` to select the copy-and-paste flow on your computer, or add `--no-browser` to open the sign-in link yourself. If an automatic callback fails, paste the full URL from that browser tab into the waiting terminal when prompted.
