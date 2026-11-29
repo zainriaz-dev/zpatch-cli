@@ -1,0 +1,415 @@
+#!/usr/bin/env node
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile, realpath } from "node:fs/promises";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { Writable, Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline/promises";
+import { pathToFileURL } from "node:url";
+import { createGunzip } from "node:zlib";
+
+const base = resolve(process.env.ZPATCH_HOME || join(homedir(), ".zpatch"));
+const bin = join(base, "bin");
+const credentials = join(base, "credentials.json");
+const sha256 = /^[0-9a-f]{64}$/;
+const versionPattern = /^[a-zA-Z0-9][\w.-]{0,63}$/;
+const secureNames = /^(?:BREVO_API_KEY|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_API_KEY|CLOUDFLARE_API_TOKEN|APPWRITE_API_KEY|ZPATCH_LICENSE|ZPATCH_SIGNING_KEY|ZPATCH_BRIDGE_SECRET|ZPATCH_GCS_.*)$/;
+const gatewayDefault = "https://usnode.zainriaz.dev";
+
+export function detectDevice(os: string, arch: string, glibc?: string, objects = "") {
+  const platform = os + "-" + arch;
+  if (!["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"].includes(platform))
+    throw Error("supported platforms are linux-x64, linux-arm64, darwin-arm64 and win32-x64");
+  if (os !== "linux") return { platform, arch, libc: null };
+  const libc = glibc ? "glibc" : /(?:ld-musl-|libc\.musl-)/.test(objects) ? "musl" : null;
+  if (!libc) throw Error("could not determine Linux libc");
+  return { platform, arch, libc };
+}
+
+async function device() {
+  if (process.platform !== "linux") return detectDevice(process.platform, process.arch);
+  const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string }; sharedObjects?: string[] };
+  const maps = report.header?.glibcVersionRuntime ? "" : await readFile("/proc/self/maps", "utf8").catch(() => "");
+  return detectDevice(process.platform, process.arch, report.header?.glibcVersionRuntime, [...(report.sharedObjects ?? []), maps].join("\n"));
+}
+
+type Credentials = { gateway: string; version: string; platform: string; sha256: string; install?: string; token: string; expires: number };
+type Session = Pick<Credentials, "token" | "expires">;
+
+async function digest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+function loopback(url: URL) {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+}
+
+function endpoint(raw: string) {
+  const url = new URL(raw);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback(url))) ||
+      url.username || url.password || url.search || url.hash || url.pathname !== "/")
+    throw Error("gateway and issuer must be HTTPS origins (HTTP is allowed on loopback)");
+  return url;
+}
+
+async function jsonRequest(url: URL, opts: RequestInit = {}) {
+  const response = await fetch(url, { ...opts, redirect: "error", signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw Error("request failed with HTTP " + response.status);
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (!response.body) throw Error("missing JSON response");
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > 128 * 1024) throw Error("oversized JSON response");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel();
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { throw Error("invalid JSON response"); }
+}
+
+function post(payload: Record<string, unknown>): RequestInit {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };
+}
+
+async function privateInput(label: string) {
+  if (!process.stdin.isTTY) throw Error("set ZPATCH_TOKEN or ZPATCH_LICENSE for unattended login");
+  process.stderr.write(label);
+  const prompt = createInterface({
+    input: process.stdin, terminal: true,
+    output: new Writable({ write(_chunk, _encoding, done) { done(); } }),
+  });
+  try { return await prompt.question(""); }
+  finally { prompt.close(); process.stderr.write("\n"); }
+}
+
+export async function oauth(server: URL): Promise<Session> {
+  const resource = new URL("/mcp", server).href;
+  const prm = await jsonRequest(new URL("/.well-known/oauth-protected-resource/mcp", server));
+  if (prm.resource !== resource || typeof prm.authorization_servers?.[0] !== "string")
+    throw Error("gateway did not identify its OAuth issuer");
+  const issuer = endpoint(prm.authorization_servers[0]);
+  if (server.protocol === "https:" && issuer.protocol !== "https:")
+    throw Error("remote OAuth requires HTTPS");
+  const metadata = await jsonRequest(new URL("/.well-known/oauth-authorization-server", issuer));
+  if (metadata.issuer !== issuer.origin) throw Error("unexpected OAuth issuer");
+  function oauthEndpoint(value: unknown) {
+    if (typeof value !== "string") throw Error("OAuth endpoint unavailable");
+    const url = new URL(value);
+    if (url.origin !== issuer.origin || url.username || url.password || url.hash)
+      throw Error("unexpected OAuth endpoint");
+    return url;
+  }
+  const state = randomBytes(32).toString("base64url");
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  let receive: ((code: string) => void) | undefined;
+  let decline: ((error: Error) => void) | undefined;
+  const callback = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const valid = request.method === "GET" && request.headers.host === callbackHost &&
+      url.pathname === "/callback" && url.searchParams.get("state") === state && url.searchParams.get("iss") === issuer.origin;
+    const code = url.searchParams.get("code");
+    response.setHeader("Connection", "close");
+    if (!valid) {
+      response.writeHead(400).end("Invalid callback.");
+    } else if (!code) {
+      response.writeHead(400).end("Sign-in was not completed. Return to the terminal.");
+      decline?.(Error("sign-in denied"));
+    } else {
+      response.writeHead(200).end("Sign-in received. Return to the terminal.");
+      receive?.(code);
+    }
+  });
+  let callbackHost = "";
+  try {
+    await new Promise<void>((ready, fail) => {
+      callback.once("error", fail);
+      callback.listen(0, "127.0.0.1", ready);
+    });
+    const address = callback.address();
+    if (!address || typeof address === "string") throw Error("cannot start OAuth callback");
+    callbackHost = "127.0.0.1:" + address.port;
+    const redirect = "http://" + callbackHost + "/callback";
+    const registration = await jsonRequest(oauthEndpoint(metadata.registration_endpoint), post({
+      client_name: "zpatch launcher", redirect_uris: [redirect], token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"], response_types: ["code"],
+    }));
+    if (typeof registration.client_id !== "string") throw Error("OAuth registration rejected");
+    const authorize = oauthEndpoint(metadata.authorization_endpoint);
+    authorize.search = new URLSearchParams({
+      client_id: registration.client_id, redirect_uri: redirect, resource, state,
+      response_type: "code", scope: "zpatch:read", code_challenge: challenge, code_challenge_method: "S256",
+    }).toString();
+    const code = await new Promise<string>((accept, reject) => {
+      const timer = setTimeout(() => reject(Error("browser sign-in timed out")), 180_000);
+      receive = value => { clearTimeout(timer); accept(value); };
+      decline = error => { clearTimeout(timer); reject(error); };
+      console.error("Open this address to sign in:\n" + authorize.href);
+    });
+    const session = await jsonRequest(oauthEndpoint(metadata.token_endpoint), {
+      method: "POST", body: new URLSearchParams({
+        grant_type: "authorization_code", client_id: registration.client_id, code,
+        redirect_uri: redirect, resource, code_verifier: verifier,
+      }),
+    });
+    if (typeof session.access_token !== "string" || !Number.isFinite(session.expires_in))
+      throw Error("invalid OAuth token response");
+    return { token: session.access_token, expires: Math.floor(Date.now() / 1000) + session.expires_in };
+  } finally {
+    callback.closeAllConnections();
+    callback.close();
+  }
+}
+
+async function authenticate(server: URL, saved?: Credentials): Promise<Session> {
+  if (process.env.ZPATCH_TOKEN) return { token: process.env.ZPATCH_TOKEN, expires: 0 };
+  if (saved?.gateway === server.origin && saved.expires > Date.now() / 1000 + 10)
+    return { token: saved.token, expires: saved.expires };
+  if (!loopback(server) && !process.env.ZPATCH_LICENSE) return oauth(server);
+  const license = process.env.ZPATCH_LICENSE || await privateInput("License: ");
+  const session = await jsonRequest(new URL("/auth/login", server), post({ license }));
+  if (typeof session.token !== "string" || !Number.isFinite(session.expires))
+    throw Error("invalid login response");
+  return session;
+}
+
+async function privateDirectory(path: string, create = true) {
+  if (create) await mkdir(path, { recursive: true, mode: 0o700 });
+  const st = await lstat(path);
+  if (!st.isDirectory() || (process.platform !== "win32" &&
+      (st.uid !== process.getuid?.() || (st.mode & 0o077) !== 0)))
+    throw Error("installation directories must be private and owned by the current user (0700)");
+}
+
+function downloadURL(raw: unknown, server: URL) {
+  if (typeof raw !== "string") throw Error("invalid download URL");
+  const url = new URL(raw, server);
+  const gcs = url.origin === "https://storage.googleapis.com" &&
+    /^\/[a-z0-9][a-z0-9.-]+\/releases\/(?:linux-x64|linux-arm64|darwin-arm64|win32-x64)\/[0-9A-Za-z.-]+\/bundle\.tar\.gz$/.test(url.pathname) &&
+    url.searchParams.get("X-Goog-Algorithm") === "GOOG4-RSA-SHA256" && url.searchParams.has("X-Goog-Signature");
+  const local = url.origin === server.origin && url.pathname.startsWith("/download/");
+  if ((!gcs && !local) || url.username || url.password || url.hash) throw Error("unexpected download origin or path");
+  return url;
+}
+
+async function checkSpace(directory: string, need: bigint) {
+  const info = await statfs(directory, { bigint: true });
+  const free = info.bavail * info.bsize;
+  if (free < need) throw Error("insufficient disk space for download and extraction");
+  return free;
+}
+
+async function extractBundle(path: string, destination: string, limit: number) {
+  const input = createReadStream(path);
+  const archive = createGunzip();
+  const onError = (error: Error) => archive.destroy(error);
+  input.on("error", onError);
+  input.pipe(archive);
+  const iterator = archive[Symbol.asyncIterator]();
+  let current = Buffer.alloc(0);
+  let at = 0;
+  const names = new Set<string>();
+  async function read(n: number): Promise<Buffer> {
+    const result = Buffer.allocUnsafe(n);
+    let used = 0;
+    while (used < n) {
+      if (at === current.length) {
+        const next = await iterator.next();
+        if (next.done) throw Error("truncated release archive");
+        current = next.value;
+        at = 0;
+      }
+      const size = Math.min(current.length - at, n - used);
+      current.copy(result, used, at, at + size);
+      at += size;
+      used += size;
+    }
+    return result;
+  }
+  function field(header: Buffer, start: number, end: number) {
+    return header.subarray(start, end).toString("ascii").split("\0")[0];
+  }
+  function number(header: Buffer, start: number, end: number) {
+    const value = field(header, start, end).trim();
+    if (!/^[0-7]+$/.test(value)) throw Error("invalid release archive header");
+    return parseInt(value, 8);
+  }
+  let extracted = 0;
+  try {
+    for (;;) {
+      const header = await read(512);
+      if (header.every(byte => byte === 0)) {
+        if (!(await read(512)).every(byte => byte === 0)) throw Error("invalid archive terminator");
+        if (!current.subarray(at).every(byte => byte === 0)) throw Error("unexpected archive content");
+        let trailing = current.length - at;
+        for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
+          trailing += next.value.length;
+          if (trailing > 1 << 20 || !next.value.every((byte: number) => byte === 0))
+            throw Error("unexpected archive content");
+        }
+        break;
+      }
+      const type = header[156];
+      const name = field(header, 0, 100);
+      const parts = name.split("/");
+      const size = number(header, 124, 136);
+      const mode = number(header, 100, 108);
+      extracted += size;
+      const checksum = header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte), 0);
+      if (number(header, 148, 156) !== checksum || size < 0 || extracted > limit ||
+          field(header, 345, 500) || (type !== 0 && type !== 48) ||
+          parts.some(part => !/^[A-Za-z0-9_.@-]+$/.test(part) || part === "." || part.endsWith(".") ||
+                             /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) ||
+          names.has(name.toLowerCase()) || names.size >= 4096)
+        throw Error("invalid or oversized release archive entry");
+      names.add(name.toLowerCase());
+      const target = join(destination, ...parts);
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+      async function* payload() {
+        for (let remaining = size; remaining > 0;) {
+          const length = Math.min(remaining, 65536);
+          yield await read(length);
+          remaining -= length;
+        }
+      }
+      await pipeline(payload(), createWriteStream(target, { flags: "wx", mode: (mode & 0o111) ? 0o700 : 0o600 }));
+      const padding = (512 - size % 512) % 512;
+      if (padding) await read(padding);
+    }
+  } finally {
+    input.destroy();
+    archive.destroy();
+  }
+}
+
+async function install(deviceInfo: Awaited<ReturnType<typeof device>>, saved?: Credentials) {
+  const { platform, arch } = deviceInfo;
+  const server = endpoint(process.env.ZPATCH_GATEWAY || saved?.gateway || gatewayDefault);
+  const session = await authenticate(server, saved);
+  const requested = process.env.ZPATCH_VERSION;
+  if (requested && !versionPattern.test(requested)) throw Error("invalid version");
+  const release = requested ? "/releases/" + platform + "/" + requested : "/releases/latest?platform=" + platform;
+  const meta = await jsonRequest(new URL(release, server), { headers: { Authorization: "Bearer " + session.token } });
+  const size = meta.size_bytes ?? meta.bytes;
+  const version = meta.version ?? requested;
+  if (typeof version !== "string" || !versionPattern.test(version) || (requested && version !== requested) ||
+      (meta.platform !== undefined && meta.platform !== platform) || (meta.arch !== undefined && meta.arch !== arch) ||
+      (meta.format !== undefined && !["bundle.tar.gz", "zpatch"].includes(meta.format)) ||
+      !sha256.test(meta.sha256) || !Number.isSafeInteger(size) || size <= 0 ||
+      (meta.expires_at !== undefined && !(Date.parse(meta.expires_at) > Date.now())))
+    throw Error("invalid release manifest");
+  const isBundle = meta.format === "bundle.tar.gz";
+  const unpacked = meta.unpacked_bytes ?? (isBundle ? size * 20 + (64 << 20) : size);
+  if (!Number.isSafeInteger(unpacked) || unpacked <= 0) throw Error("invalid extraction size");
+  await privateDirectory(base);
+  await privateDirectory(bin);
+  await checkSpace(bin, BigInt(size) + BigInt(unpacked) + BigInt(16 << 20));
+  const url = downloadURL(meta.url, server);
+  const locked = await mkdtemp(join(bin, "release-"));
+  const stage = await mkdtemp(join(bin, ".download-")).catch(async error => {
+    await rm(locked, { recursive: true, force: true });
+    throw error;
+  });
+  const tmp = join(stage, "download"), cred = join(stage, "credentials.json");
+  let committed = false;
+  try {
+    let response: Response;
+    try { response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(600_000) }); }
+    catch { throw Error("download failed"); }
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw Error("download failed");
+    }
+    const hash = createHash("sha256");
+    let received = 0;
+    const meter = new Transform({
+      transform(chunk, _encoding, done) {
+        received += chunk.length;
+        if (received > size) return done(Error("oversized download"));
+        hash.update(chunk);
+        done(null, chunk);
+      },
+    });
+    await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), meter,
+                   createWriteStream(tmp, { flags: "wx", mode: 0o700 }));
+    if (received !== size || hash.digest("hex") !== meta.sha256) throw Error("binary SHA-256 mismatch");
+
+    const executable = join(locked, process.platform === "win32" ? "zpatch.exe" : "zpatch");
+    if (isBundle) await extractBundle(tmp, locked, unpacked);
+    else await rename(tmp, executable);
+    if (!(await lstat(executable)).isFile()) throw Error("release has no regular zpatch binary");
+    await writeFile(cred, JSON.stringify({ gateway: server.origin, version, platform, sha256: await digest(executable),
+      install: locked, ...session }), { flag: "wx", mode: 0o600 });
+    await rename(cred, credentials);
+    committed = true;
+    console.log("Installed zpatch " + version + " for " + platform);
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+    if (!committed) await rm(locked, { recursive: true, force: true });
+  }
+}
+
+async function installed(config: Credentials, platform: string) {
+  await privateDirectory(base, false);
+  if (config.platform !== platform || !sha256.test(config.sha256))
+    throw Error("invalid installation; run zpatch login");
+  const dir = config.install;
+  if (dir && ![base, bin].includes(dirname(resolve(dir))))
+    throw Error("invalid installation directory");
+  if (dir && dirname(resolve(dir)) === bin) await privateDirectory(bin, false);
+  if (dir) await privateDirectory(dir, false);
+  const executable = dir ? join(dir, process.platform === "win32" ? "zpatch.exe" : "zpatch") : join(base, "zpatch-" + config.sha256);
+  if (!(await lstat(executable)).isFile() || (await digest(executable)) !== config.sha256)
+    throw Error("installed binary checksum mismatch");
+  return executable;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const system = await device();
+  if (args[0] === "login") return install(system);
+  if (args[0] === "update") {
+    const saved = await readFile(credentials, "utf8").then(content => JSON.parse(content)).catch(() => undefined);
+    return install(system, saved);
+  }
+  if (args[0] === "doctor") {
+    const directory = await lstat(base).then(() => base).catch(() => dirname(base));
+    const space = await statfs(directory, { bigint: true });
+    const health = await readFile(credentials, "utf8").then(content => installed(JSON.parse(content), system.platform)).then(() => "verified").catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "missing" : "invalid");
+    console.log(JSON.stringify({ ...system, free_bytes: (space.bavail * space.bsize).toString(), installation: health }));
+    if (health === "invalid") process.exitCode = 3;
+    return;
+  }
+  const config = JSON.parse(await readFile(credentials, "utf8")) as Credentials;
+  const executable = await installed(config, system.platform);
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !secureNames.test(key)));
+  const child = spawn(executable, args, { stdio: "inherit", env: cleanEnv });
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => child.kill(signal));
+  process.exitCode = await new Promise<number>((resolveExit, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => resolveExit(code ?? (signal === "SIGINT" ? 130 : 143)));
+  });
+}
+
+if (process.argv[1] && pathToFileURL(await realpath(process.argv[1])).href === import.meta.url) {
+  main().catch((error: Error) => {
+    console.error(error.message);
+    process.exitCode = 3;
+  });
+}

@@ -1,0 +1,32 @@
+{
+  "name": "@zainriazdev/zpatch",
+  "version": "0.6.1",
+  "type": "module",
+  "description": "Authenticated launcher for the standalone ZIP64 batch patcher",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zainriaz-dev/zpatch-cli.git",
+    "directory": "packages/npm-cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "zpatch": "build/zpatch.js"
+  },
+  "files": [
+    "build/zpatch.js"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "@types/node": "^22.19.0"
+  }
+}

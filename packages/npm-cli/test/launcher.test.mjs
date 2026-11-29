@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { detectDevice, oauth } from "../build/zpatch.js";
+
+const launcher = fileURLToPath(new URL("../build/zpatch.js", import.meta.url));
+
+test("interactive OAuth uses a loopback callback and S256 PKCE", async () => {
+  let origin, redirectURI, authorization;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString("utf8");
+    const path = new URL(req.url, origin).pathname;
+    if (path === "/.well-known/oauth-protected-resource/mcp") {
+      res.end(JSON.stringify({ resource: origin + "/mcp", authorization_servers: [origin] }));
+    } else if (path === "/.well-known/oauth-authorization-server") {
+      res.end(JSON.stringify({ issuer: origin, registration_endpoint: origin + "/register",
+        authorization_endpoint: origin + "/authorize", token_endpoint: origin + "/token" }));
+    } else if (path === "/register") {
+      const registration = JSON.parse(body);
+      redirectURI = registration.redirect_uris[0];
+      assert.match(redirectURI, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+      res.end(JSON.stringify({ client_id: "fixture-client" }));
+    } else if (path === "/token") {
+      const form = new URLSearchParams(body);
+      assert.equal(form.get("redirect_uri"), redirectURI);
+      assert.equal(form.get("resource"), origin + "/mcp");
+      assert.equal(form.get("code"), "fixture-code");
+      assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),
+        authorization.searchParams.get("code_challenge"));
+      res.end(JSON.stringify({ access_token: "fixture-access", expires_in: 60 }));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  const previous = console.error;
+  try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    origin = "http://127.0.0.1:" + server.address().port;
+    let confirm;
+    const pending = new Promise((resolve, reject) => { confirm = { resolve, reject }; });
+    console.error = line => {
+      authorization = new URL(line.split("\n").at(-1));
+      const callback = new URL(redirectURI);
+      const state = authorization.searchParams.get("state");
+      callback.search = new URLSearchParams({ code: "fixture-code", state: "wrong-state", iss: origin }).toString();
+      fetch(callback).then(async rejected => {
+        assert.equal(rejected.status, 400);
+        await rejected.text();
+        callback.searchParams.set("state", state);
+        const approved = await fetch(callback);
+        assert.equal(approved.status, 200);
+        await approved.text();
+      }).then(confirm.resolve, confirm.reject);
+    };
+    const [session] = await Promise.all([oauth(new URL(origin)), pending]);
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(session.token, "fixture-access");
+  } finally {
+    console.error = previous;
+    server.close();
+  }
+});
+
+test("OS, architecture and libc support matrix", () => {
+  for (const arch of ["x64", "arm64"]) {
+    assert.deepEqual(detectDevice("linux", arch, "2.36"), { platform: "linux-" + arch, arch, libc: "glibc" });
+    assert.equal(detectDevice("linux", arch, undefined, "/lib/ld-musl-aarch64.so.1").libc, "musl");
+  }
+  assert.equal(detectDevice("win32", "x64").platform, "win32-x64");
+  assert.equal(detectDevice("darwin", "arm64").platform, "darwin-arm64");
+  assert.throws(() => detectDevice("linux", "x64"), /determine Linux libc/);
+  for (const [os, arch] of [["freebsd", "x64"], ["linux", "ia32"], ["darwin", "x64"], ["win32", "arm64"]]) {
+    assert.throws(() => detectDevice(os, arch), /supported platforms/);
+  }
+});
+
+function run(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [launcher, ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    child.stdout.on("data", chunk => { out += chunk; });
+    child.stderr.on("data", chunk => { err += chunk; });
+    child.on("error", reject);
+    child.on("exit", code => resolve({ code, out, err }));
+  });
+}
+
+function tarEntry(name, data) {
+  const header = Buffer.alloc(512);
+  header.write(name, 0);
+  header.write("0000755\0", 100);
+  header.write(data.length.toString(8).padStart(11, "0") + "\0", 124);
+  header.fill(32, 148, 156);
+  header[156] = 48;
+  header.write("ustar\0", 257);
+  const checksum = header.reduce((sum, v) => sum + v, 0);
+  header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148);
+  return Buffer.concat([header, data, Buffer.alloc((512 - data.length % 512) % 512)]);
+}
+
+test("gated launcher preflight, archive tamper, installed tamper, and archive boundary", async () => {
+  const home = await mkdtemp(join(tmpdir(), "zpatch-launcher-test-"));
+  const executable = process.platform === "win32" ? "zpatch.exe" : "zpatch";
+  const payload = Buffer.from("verified fixture bytes");
+  const artifact = gzipSync(Buffer.concat([tarEntry(executable, payload), Buffer.alloc(1024)]));
+  let body = artifact, digest = createHash("sha256").update(artifact).digest("hex");
+  let advertisedSize = artifact.length, downloads = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/auth/login") {
+      res.end(JSON.stringify({ token: "fixture-session", expires: 2_000_000_000 }));
+    } else if (req.url.startsWith("/releases/latest?")) {
+      assert.equal(req.headers.authorization, "Bearer fixture-session");
+      res.end(JSON.stringify({ url: "/download/fixture", version: "0.6.0", sha256: digest,
+        format: "bundle.tar.gz", size_bytes: advertisedSize, unpacked_bytes: 4096 }));
+    } else if (req.url === "/download/fixture") {
+      assert.equal(req.headers.authorization, undefined);
+      downloads++;
+      res.end(body);
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const env = { ZPATCH_HOME: home, ZPATCH_GATEWAY: "http://127.0.0.1:" + server.address().port,
+      ZPATCH_LICENSE: "fixture-license", ZPATCH_TOKEN: "", ZPATCH_VERSION: "" };
+    const doctor = await run(["doctor"], env);
+    assert.equal(doctor.code, 0, doctor.err);
+    assert.equal(JSON.parse(doctor.out).installation, "missing");
+
+    advertisedSize = Number.MAX_SAFE_INTEGER;
+    const disk = await run(["login"], env);
+    assert.equal(disk.code, 3, disk.err);
+    assert.match(disk.err, /insufficient disk space/);
+    assert.equal(downloads, 0);
+
+    advertisedSize = artifact.length;
+    body = Buffer.from(artifact);
+    body[20] ^= 1;
+    const tamper = await run(["login"], env);
+    assert.equal(tamper.code, 3);
+    assert.match(tamper.err, /SHA-256 mismatch/);
+    assert.deepEqual(await readdir(join(home, "bin")), []);
+
+    body = artifact;
+    const ok = await run(["login"], env);
+    assert.equal(ok.code, 0, ok.err);
+    const before = await readFile(join(home, "credentials.json"));
+    const config = JSON.parse(before);
+    const installed = join(config.install, executable);
+    assert.deepEqual(await readFile(installed), payload);
+
+    const unsafe = gzipSync(Buffer.concat([tarEntry("../outside", payload), Buffer.alloc(1024)]));
+    body = unsafe;
+    advertisedSize = unsafe.length;
+    digest = createHash("sha256").update(unsafe).digest("hex");
+    const rejected = await run(["update"], env);
+    assert.equal(rejected.code, 3);
+    assert.match(rejected.err, /invalid or oversized release archive entry/);
+    assert.deepEqual(await readFile(join(home, "credentials.json")), before);
+
+    await writeFile(installed, Buffer.from("modified executable"));
+    const exec = await run(["--version"], env);
+    assert.equal(exec.code, 3);
+    assert.match(exec.err, /installed binary checksum mismatch/);
+  } finally {
+    server.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});

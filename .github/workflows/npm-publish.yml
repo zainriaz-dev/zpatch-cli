@@ -1,0 +1,75 @@
+name: Publish zpatch npm launcher
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version to publish from the signed tag selected for this run
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the public launcher repository
+        env:
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          test "$GITHUB_REPOSITORY" = zainriaz-dev/zpatch-cli
+          test "$PRIVATE_REPO" = false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the signed release tag
+        env:
+          TRUSTED_RELEASE_KEYS: ${{ vars.RELEASE_SIGNING_PUBLIC_KEYS }}
+          TRUSTED_FINGERPRINTS: ${{ vars.RELEASE_SIGNING_FINGERPRINTS }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          bash scripts/verify_release_tag.sh
+          test "v$VERSION" = "$GITHUB_REF_NAME"
+      - name: Check complete Git history for release leaks
+        run: python3 scripts/release_guard.py --history
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@11.16.0
+      - name: Verify, pack and publish through OIDC
+        working-directory: packages/npm-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          npm ci --ignore-scripts
+          npm test
+          npm audit --omit=dev
+          npm sbom --sbom-format=spdx > "$RUNNER_TEMP/zpatch-npm.spdx.json"
+          npm pack --dry-run --json > "$RUNNER_TEMP/zpatch-pack.json"
+          node ../../scripts/verify_npm_pack.mjs "$RUNNER_TEMP/zpatch-pack.json"
+          npm pack --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/zpatch-actual-pack.json"
+          node ../../scripts/verify_npm_pack.mjs "$RUNNER_TEMP/zpatch-actual-pack.json"
+          package="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/zpatch-actual-pack.json")"
+          cd "$RUNNER_TEMP"
+          sha256sum "$package" > SHA256SUMS
+          python3 -c "from pathlib import Path; data=Path('SHA256SUMS').read_bytes(); assert data.endswith(bytes([10])) and bytes([13]) not in data"
+          sha256sum -c SHA256SUMS
+          npm publish "./$package" --access public
