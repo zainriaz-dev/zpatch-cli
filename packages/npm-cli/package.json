@@ -1,6 +1,6 @@
 {
   "name": "@zainriazdev/zpatch",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "type": "module",
   "description": "Authenticated launcher for the standalone ZIP64 batch patcher",
   "repository": {
@@ -15,7 +15,8 @@
     "zpatch": "build/zpatch.js"
   },
   "files": [
-    "build/zpatch.js"
+    "build/zpatch.js",
+    "README.md"
   ],
   "engines": {
     "node": ">=22"
