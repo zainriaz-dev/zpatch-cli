@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { access, lstat, mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile, realpath } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, readFile, rename, rm, statfs, writeFile, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import { availableParallelism, homedir, machine, release, totalmem } from "node:os";
 import { constants } from "node:fs";
@@ -441,9 +441,70 @@ async function installed(config: Credentials, platform: string) {
   return executable;
 }
 
+function validateTarget(value: unknown): asserts value is string {
+  if (typeof value !== "string" || Buffer.from(value).toString("utf8") !== value || Buffer.byteLength(value, "utf8") > 65535 ||
+    /[\\:\p{Cc}]/u.test(value) || value.split("/").some(part => !part.trim() || part === "." || part === ".."))
+    throw Error("invalid ZIP target: use a filename or a relative internal path");
+}
+
+async function archiveConfig(args: string[]) {
+  const [action, key, value] = args;
+  if (key !== "default-target" || !(
+    action === "set" && args.length === 3 ||
+    action === "reset" && args.length === 2 ||
+    action === "get" && (args.length === 2 || args.length === 3 && value === "--json")
+  )) throw Error("Usage: zpatch config get default-target [--json], set default-target <name>, or reset default-target");
+
+  const configured = join(base, "config.json");
+  const readConfig = async (): Promise<Record<string, unknown>> => {
+    const raw = await readFile(configured, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return "{}";
+      throw error;
+    });
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("config.json must contain a JSON object");
+    return data;
+  };
+
+  if (action === "get") {
+    let target: unknown = process.env.ZPATCH_DEFAULT_TARGET ?? process.env.ZPATCH_TARGET;
+    let source = "env";
+    if (target === undefined) {
+      const config = await readConfig();
+      const present = Object.hasOwn(config, "default_target");
+      target = present ? config.default_target : "123.txt";
+      source = present ? "config" : "builtin_default";
+    }
+    validateTarget(target);
+    console.log(value === "--json" ? JSON.stringify({ target, target_source: source }) : target);
+    return;
+  }
+
+  if (action === "set") validateTarget(value);
+  await privateDirectory(base, true);
+  const data = await readConfig();
+  if (action === "set") data.default_target = value;
+  else if (!Object.hasOwn(data, "default_target")) return;
+  else delete data.default_target;
+  const tmp = join(base, ".config-" + randomBytes(12).toString("hex"));
+  try {
+    const out = await open(tmp, "wx", 0o600);
+    try {
+      await out.writeFile(JSON.stringify(data, null, 2) + "\n");
+      await out.sync();
+    } finally {
+      await out.close();
+    }
+    await rename(tmp, configured);
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
+
 async function main() {
   if (Number(process.versions.node.split(".")[0]) < 22) throw Error("Install Node.js 22 or newer to run zpatch.");
   const args = process.argv.slice(2);
+  if (args[0] === "config") return archiveConfig(args.slice(1));
   const system = await device();
   const noBrowser = args.length === 1 && args[0] === "--no-browser" ||
     args.length === 2 && ["login", "update"].includes(args[0]) && args[1] === "--no-browser";

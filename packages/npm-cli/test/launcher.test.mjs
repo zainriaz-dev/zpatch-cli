@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,6 +119,61 @@ function tarEntry(name, data) {
   header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148);
   return Buffer.concat([header, data, Buffer.alloc((512 - data.length % 512) % 512)]);
 }
+
+test("archive defaults can be managed offline before login", async () => {
+  const home = await mkdtemp(join(tmpdir(), "zpatch-config-test-"));
+  const env = { ZPATCH_HOME: home, ZPATCH_DEFAULT_TARGET: undefined, ZPATCH_TARGET: undefined };
+  const get = async (extra = {}) => {
+    const result = await run(["config", "get", "default-target", "--json"], {...env, ...extra});
+    assert.equal(result.code, 0, result.err);
+    return JSON.parse(result.out);
+  };
+  try {
+    assert.deepEqual(await get(), { target: "123.txt", target_source: "builtin_default" });
+    assert.equal((await run(["config", "set", "default-target", "books/meta.txt"], env)).code, 0);
+    assert.deepEqual(await get(), { target: "books/meta.txt", target_source: "config" });
+    assert.deepEqual(await get({ ZPATCH_DEFAULT_TARGET: "env.txt" }), { target: "env.txt", target_source: "env" });
+    assert.equal((await run(["config", "set", "default-target", "../evil.txt"], env)).code, 3);
+    assert.equal((await get()).target, "books/meta.txt");
+    assert.equal((await run(["config", "reset", "default-target"], env)).code, 0);
+    assert.deepEqual(await get(), { target: "123.txt", target_source: "builtin_default" });
+    assert.deepEqual(await readdir(home), ["config.json"]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("installed launcher forwards native file and target flags and the default environment", {
+  skip: !process.env.ZPATCH_TARGET_TEST_CLI,
+}, async () => {
+  const home = await mkdtemp(join(tmpdir(), "zpatch-passthrough-test-"));
+  try {
+    const install = join(home, "local-fixture");
+    const executable = join(install, process.platform === "win32" ? "zpatch.exe" : "zpatch");
+    await mkdir(install);
+    await copyFile(process.env.ZPATCH_TARGET_TEST_CLI, executable);
+    await chmod(executable, 0o700);
+    await writeFile(join(home, "credentials.json"), JSON.stringify({
+      install, platform: process.platform + "-" + process.arch,
+      sha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
+    }));
+    const archive = join(install, "test.zip");
+    await writeFile(archive, Buffer.from("504b0506000000000000000000000000000000000000", "hex"));
+    const env = { ZPATCH_HOME: home, ZPATCH_DEFAULT_TARGET: "env.txt" };
+    for (const [flags, name, source] of [
+      [["--file", archive, "--target", "books/meta.txt"], "books/meta.txt", "argument"],
+      [["--dir", install], "env.txt", "env"],
+    ]) {
+      const result = await run(["scan", ...flags, "--json"], env);
+      assert.equal(result.code, 0, result.err);
+      const row = JSON.parse(result.out);
+      assert.equal(row.target, name);
+      assert.equal(row.target_source, source);
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("gated launcher preflight, archive tamper, installed tamper, and archive boundary", async () => {
   const home = await mkdtemp(join(tmpdir(), "zpatch-launcher-test-"));

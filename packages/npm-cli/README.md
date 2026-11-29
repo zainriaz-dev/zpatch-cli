@@ -26,6 +26,10 @@ The launcher checks your system and install location, downloads the matching nat
 | `zpatch update` | Downloads and verifies the current native release. It reuses a valid sign-in when available. |
 | `zpatch --version` | Prints the installed native version, which can differ from the npm launcher version. |
 | `zpatch --help` | Shows the installed CLI's commands and options. |
+| `zpatch config get default-target --json` | Shows the effective archive member and its source. Works offline before login. |
+| `zpatch config set default-target NAME` | Saves the local default. `zpatch config reset default-target` clears it. |
+
+Use `zpatch run --file sample.zip --replace replacement.txt --dry-run --json` for a single archive. The target comes from `--target`, `ZPATCH_DEFAULT_TARGET`, local config, or `123.txt`, in that order.
 
 The launcher stores the native release under `~/.zpatch/bin/` by default and checks the installed binary's SHA-256 before running it. The npm package has no install-time scripts, runtime dependencies, native binaries, or credentials. GitHub Actions publishes the launcher through npm Trusted Publishing with provenance. [Launcher source](https://github.com/zainriaz-dev/zpatch-cli)
 
