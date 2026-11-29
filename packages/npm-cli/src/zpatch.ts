@@ -90,7 +90,6 @@ function post(payload: Record<string, unknown>): RequestInit {
 
 async function privateInput(label: string, signal?: AbortSignal) {
   if (!process.stdin.isTTY) throw Error("set ZPATCH_TOKEN or ZPATCH_LICENSE for unattended login");
-  process.stderr.write(label);
   const prompt = createInterface({
     input: process.stdin, terminal: true,
     output: new Writable({ write(_chunk, _encoding, done) { done(); } }),
@@ -99,7 +98,9 @@ async function privateInput(label: string, signal?: AbortSignal) {
   prompt.once("SIGINT", () => cancelled.abort());
   prompt.once("close", () => cancelled.abort());
   try {
-    return await prompt.question("", { signal: signal ? AbortSignal.any([signal, cancelled.signal]) : cancelled.signal });
+    const answer = prompt.question("", { signal: signal ? AbortSignal.any([signal, cancelled.signal]) : cancelled.signal });
+    process.stderr.write(label);
+    return await answer;
   } catch (error) {
     if (cancelled.signal.aborted && !signal?.aborted) throw Error("Sign-in cancelled.");
     throw error;
