@@ -29,16 +29,21 @@ The launcher checks your system and install location, downloads the matching nat
 | Command | What it does |
 | --- | --- |
 | `zpatch` / `zpatcher` | Signs in and installs automatically on first run, then opens the interactive cockpit. |
-| `zpatch status` / `zpatch version` | Verification gate showing launcher version, verified native binary version & SHA-256, cockpit presence, gateway, and Fleet Hub (`https://hub.zainriaz.dev`). |
+| `zpatch setup` | Opens the interactive Setup & Workflow Hub indexing all shipped features, onboarding checklist, and live Hub nodes. |
+| `zpatch login [--hub [URL]]` | Signs in with OAuth 2.1 + PKCE, stores access & rotating refresh tokens envelope-encrypted in the OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service, or `0600` headless fallback). |
+| `zpatch logout [--all] [--local-only]` | Revokes the active OAuth token family (RFC 7009) and wipes OS keychain keys, sealed sessions, and local state cache. |
+| `zpatch whoami [--json]` | Shows active profile, account identity, access mode, scopes, token TTL, auto-refresh status, and vault backend. |
+| `zpatch profile list\|use\|create\|delete` | Manages named CLI profiles (`--profile NAME` works on any command). |
+| `zpatch status` / `zpatch version` | Verification gate showing launcher version, verified native binary version & SHA-256, active profile, vault backend, gateway, and Fleet Hub (`https://hub.zainriaz.dev`). |
 | `zpatch doctor` | Reports OS, Node.js, hardware architecture, CPU/RAM/disk headroom, and full installation integrity as JSON. |
-| `zpatch login` | Signs in through the browser and installs the current native release. |
-| `zpatch update` | Checks the remote version first and skips downloading when the verified release is already installed. Supports `--check` (read-only gate) and `--force`. |
-| `zpatch uninstall` | Cleanly removes local cached binaries and credentials (`--keep-config`, `--yes`). |
+| `zpatch update` | Checks the remote version first, skips downloading when the verified release is already installed (including legacy `bundle_sha256` backfill), and checks/upgrades `@zainriazdev/zpatch` launcher drift. Supports `--check`, `--force`, `--json`, `--no-self-update`, `--reauth`. |
+| `zpatch uninstall` / `zpatch --uninstall` | Cleanly removes local binaries, sessions, cache, and OS keychain entries across Windows, macOS, and Linux (`--keep-config`, `--keep-keychain`, `--purge`, `--dry-run`, `--global`, `--yes`). |
+| `zpatch whats-new` / `zpatch changelog` | Shows release notes (`--all`, `--json`, or `--whats-new`; `/whats-new` inside the cockpit). |
 | `zpatch --version` | Prints the installed native binary version. |
 | `zpatch --help` | Shows the installed CLI's commands and options. |
 | `zpatch config get default-target --json` | Shows the effective archive member and its source. Works offline before login. |
 | `zpatch config set default-target NAME` | Saves the local default. `zpatch config reset default-target` clears it. |
-| `zpatch config get|set|reset hub` | Gets or sets the default Fleet Hub origin (`https://hub.zainriaz.dev`). |
+| `zpatch config get\|set\|reset hub` | Gets or sets the default Fleet Hub origin (`https://hub.zainriaz.dev`). |
 
 Use `zpatch run --file sample.zip --replace replacement.txt --dry-run --json` for a single archive. The target comes from `--target`, `ZPATCH_DEFAULT_TARGET`, local config, or `123.txt`, in that order.
 

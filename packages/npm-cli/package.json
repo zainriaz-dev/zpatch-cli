@@ -1,6 +1,6 @@
 {
   "name": "@zainriazdev/zpatch",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "type": "module",
   "description": "Authenticated launcher for the standalone ZIP64 batch patcher",
   "repository": {

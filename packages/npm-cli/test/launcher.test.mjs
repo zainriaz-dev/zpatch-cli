@@ -416,3 +416,96 @@ test("lifecycle: zpatcher bin, hub config, update skip-if-current/--check/--forc
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("v0.7.5 lifecycle: sealed vault, legacy backfill skip-if-current, profiles, whoami, logout, whats-new, and --uninstall", async () => {
+  const home = await mkdtemp(join(tmpdir(), "zpatch-v075-test-"));
+  const executable = process.platform === "win32" ? "zpatch.exe" : "zpatch";
+  const payload = Buffer.from("verified release 0.7.5 binary");
+  const payloadSha = createHash("sha256").update(payload).digest("hex");
+  const artifact = gzipSync(Buffer.concat([tarEntry(executable, payload), Buffer.alloc(1024)]));
+  const bundleSha = createHash("sha256").update(artifact).digest("hex");
+  let downloads = 0;
+
+  const server = createServer((req, res) => {
+    if (req.url === "/auth/login") {
+      res.end(JSON.stringify({ token: "secret-session-token-xyz", expires: 2_000_000_000 }));
+    } else if (req.url.startsWith("/releases/latest?")) {
+      res.end(JSON.stringify({
+        url: "/download/latest", version: "0.7.5", sha256: bundleSha, binary_sha256: payloadSha,
+        format: "bundle.tar.gz", size_bytes: artifact.length, unpacked_bytes: 4096,
+      }));
+    } else if (req.url === "/download/latest") {
+      downloads++;
+      res.end(artifact);
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+
+  try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const env = {
+      ZPATCH_HOME: home,
+      ZPATCH_GATEWAY: `http://127.0.0.1:${server.address().port}`,
+      ZPATCH_LICENSE: "fixture-license",
+      ZPATCH_TOKEN: "",
+      ZPATCH_VERSION: "",
+      ZPATCH_HUB_URL: "",
+    };
+
+    // whats-new / --whats-new / changelog work offline without login.
+    const wn = await run(["whats-new", "--json"], env);
+    assert.equal(wn.code, 0, wn.err);
+    assert.equal(JSON.parse(wn.out).releases.length, 1);
+    const cl = await run(["changelog", "--all", "--json"], env);
+    assert.equal(cl.code, 0, cl.err);
+    assert.ok(JSON.parse(cl.out).releases.length >= 4);
+
+    // Install stores secret token in sealed envelope vault, not plaintext in credentials.json.
+    const loginRes = await run(["login"], env);
+    assert.equal(loginRes.code, 0, loginRes.err);
+    assert.equal(downloads, 1);
+    const credRaw = await readFile(join(home, "credentials.json"), "utf8");
+    assert.ok(!credRaw.includes("secret-session-token-xyz"), "token must not be stored plaintext in credentials.json");
+
+    // Simulate a legacy pre-0.7.3 credentials.json missing bundle_sha256 -> update must skip download and backfill.
+    const cred = JSON.parse(credRaw);
+    delete cred.bundle_sha256;
+    await writeFile(join(home, "credentials.json"), JSON.stringify(cred));
+    const skipLegacy = await run(["update", "--json"], env);
+    assert.equal(skipLegacy.code, 0, skipLegacy.err);
+    const skipBody = JSON.parse(skipLegacy.out);
+    assert.equal(skipBody.status, "up_to_date");
+    assert.equal(skipBody.backfilled, true);
+    assert.equal(downloads, 1);
+    const backfilled = JSON.parse(await readFile(join(home, "credentials.json"), "utf8"));
+    assert.equal(backfilled.bundle_sha256, bundleSha);
+
+    // Profiles and whoami.
+    const who = await run(["whoami", "--json"], env);
+    assert.equal(who.code, 0, who.err);
+    assert.equal(JSON.parse(who.out).signed_in, true);
+    assert.equal((await run(["profile", "create", "staging", "https://staging.example.org"], env)).code, 0);
+    const plist = JSON.parse((await run(["profile", "list", "--json"], env)).out);
+    assert.equal(plist.active, "staging");
+    assert.equal((await run(["profile", "use", "default"], env)).code, 0);
+    assert.equal((await run(["profile", "delete", "staging"], env)).code, 0);
+
+    // Logout clears credentials and cache.
+    const lo = await run(["logout", "--local-only", "--json"], env);
+    assert.equal(lo.code, 0, lo.err);
+    const whoAfter = await run(["whoami", "--json"], env);
+    assert.equal(whoAfter.code, 1);
+    assert.equal(JSON.parse(whoAfter.out).signed_in, false);
+
+    // --uninstall supports --dry-run and --yes.
+    const dry = await run(["--uninstall", "--dry-run"], env);
+    assert.equal(dry.code, 0, dry.err);
+    assert.match(dry.out, /Dry run/);
+    const rmRes = await run(["--uninstall", "--yes"], env);
+    assert.equal(rmRes.code, 0, rmRes.err);
+  } finally {
+    server.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
