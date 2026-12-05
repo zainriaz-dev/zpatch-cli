@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,10 +20,10 @@ test("interactive OAuth uses a loopback callback and S256 PKCE", async () => {
     const body = Buffer.concat(chunks).toString("utf8");
     const path = new URL(req.url, origin).pathname;
     if (path === "/.well-known/oauth-protected-resource/mcp") {
-      res.end(JSON.stringify({ resource: origin + "/mcp", authorization_servers: [origin] }));
+      res.end(JSON.stringify({ resource: `${origin}/mcp`, authorization_servers: [origin] }));
     } else if (path === "/.well-known/oauth-authorization-server") {
-      res.end(JSON.stringify({ issuer: origin, registration_endpoint: origin + "/register",
-        authorization_endpoint: origin + "/authorize", token_endpoint: origin + "/token" }));
+      res.end(JSON.stringify({ issuer: origin, registration_endpoint: `${origin}/register`,
+        authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token` }));
     } else if (path === "/register") {
       const registration = JSON.parse(body);
       redirectURI = registration.redirect_uris[0];
@@ -32,7 +32,7 @@ test("interactive OAuth uses a loopback callback and S256 PKCE", async () => {
     } else if (path === "/token") {
       const form = new URLSearchParams(body);
       assert.equal(form.get("redirect_uri"), redirectURI);
-      assert.equal(form.get("resource"), origin + "/mcp");
+      assert.equal(form.get("resource"), `${origin}/mcp`);
       assert.equal(form.get("code"), "fixture-code");
       assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),
         authorization.searchParams.get("code_challenge"));
@@ -43,7 +43,7 @@ test("interactive OAuth uses a loopback callback and S256 PKCE", async () => {
   });
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    origin = "http://127.0.0.1:" + server.address().port;
+    origin = `http://127.0.0.1:${server.address().port}`;
     let callbackChecks;
     const session = await oauth(new URL(origin), async url => {
       authorization = url;
@@ -87,7 +87,7 @@ test("pasted authorization responses must match the current issuer and terminal"
   const issuer = "https://auth.example.test";
   const state = "current-terminal";
   const code = "a".repeat(43);
-  const redirect = new URL(issuer + "/cli/terminal");
+  const redirect = new URL(`${issuer}/cli/terminal`);
   const encode = (data) => Buffer.from(JSON.stringify(data)).toString("base64url");
   const valid = { iss: issuer, state, code };
   assert.equal(terminalCode(encode(valid), redirect, issuer, state), code);
@@ -108,7 +108,7 @@ test("pasted authorization responses must match the current issuer and terminal"
 
 test("OS, architecture and libc support matrix", () => {
   for (const arch of ["x64", "arm64"]) {
-    assert.deepEqual(detectDevice("linux", arch, "2.36"), { platform: "linux-" + arch, arch, libc: "glibc" });
+    assert.deepEqual(detectDevice("linux", arch, "2.36"), { platform: `linux-${arch}`, arch, libc: "glibc" });
     assert.equal(detectDevice("linux", arch, undefined, "/lib/ld-musl-aarch64.so.1").libc, "musl");
   }
   assert.equal(detectDevice("win32", "x64").platform, "win32-x64");
@@ -134,12 +134,12 @@ function tarEntry(name, data) {
   const header = Buffer.alloc(512);
   header.write(name, 0);
   header.write("0000755\0", 100);
-  header.write(data.length.toString(8).padStart(11, "0") + "\0", 124);
+  header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124);
   header.fill(32, 148, 156);
   header[156] = 48;
   header.write("ustar\0", 257);
   const checksum = header.reduce((sum, v) => sum + v, 0);
-  header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148);
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148);
   return Buffer.concat([header, data, Buffer.alloc((512 - data.length % 512) % 512)]);
 }
 
@@ -177,7 +177,7 @@ test("installed launcher forwards native file and target flags and the default e
     await copyFile(process.env.ZPATCH_TARGET_TEST_CLI, executable);
     await chmod(executable, 0o700);
     await writeFile(join(home, "credentials.json"), JSON.stringify({
-      install, platform: process.platform + "-" + process.arch,
+      install, platform: `${process.platform}-${process.arch}`,
       sha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
     }));
     const archive = join(install, "test.zip");
@@ -199,7 +199,7 @@ test("installed launcher forwards native file and target flags and the default e
       await chmod(companion, 0o700);
       const result = await run(["fleet", "--help"], env);
       assert.equal(result.code, 0, result.err);
-      assert.match(result.out, /open the interactive fleet wizard/);
+      assert.match(result.out, /open the interactive fleet (?:wizard|setup)/);
     }
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -230,7 +230,7 @@ test("gated launcher preflight, archive tamper, installed tamper, and archive bo
   });
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    const env = { ZPATCH_HOME: home, ZPATCH_GATEWAY: "http://127.0.0.1:" + server.address().port,
+    const env = { ZPATCH_HOME: home, ZPATCH_GATEWAY: `http://127.0.0.1:${server.address().port}`,
       ZPATCH_LICENSE: "fixture-license", ZPATCH_TOKEN: "", ZPATCH_VERSION: "" };
     const doctor = await run(["doctor"], env);
     assert.equal(doctor.code, 0, doctor.err);
@@ -284,6 +284,133 @@ test("gated launcher preflight, archive tamper, installed tamper, and archive bo
     const exec = await run(["--version"], env);
     assert.equal(exec.code, 3);
     assert.match(exec.err, /installed binary checksum mismatch/);
+  } finally {
+    server.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("lifecycle: zpatcher bin, hub config, update skip-if-current/--check/--force, status, and uninstall", async () => {
+  const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(pkg.bin.zpatch, "build/zpatch.js");
+  assert.equal(pkg.bin.zpatcher, "build/zpatch.js");
+
+  const home = await mkdtemp(join(tmpdir(), "zpatch-lifecycle-test-"));
+  const executable = process.platform === "win32" ? "zpatch.exe" : "zpatch";
+  const payload1 = Buffer.from("verified release 0.7.2 bytes");
+  const artifact1 = gzipSync(Buffer.concat([tarEntry(executable, payload1), Buffer.alloc(1024)]));
+  const digest1 = createHash("sha256").update(artifact1).digest("hex");
+
+  const payload2 = Buffer.from("verified release 0.7.3 bytes");
+  const artifact2 = gzipSync(Buffer.concat([tarEntry(executable, payload2), Buffer.alloc(1024)]));
+  const digest2 = createHash("sha256").update(artifact2).digest("hex");
+
+  let activeVersion = "0.7.2";
+  let activeBody = artifact1;
+  let activeDigest = digest1;
+  let downloads = 0;
+
+  const server = createServer((req, res) => {
+    if (req.url === "/auth/login") {
+      res.end(JSON.stringify({ token: "lifecycle-session", expires: 2_000_000_000 }));
+    } else if (req.url.startsWith("/releases/latest?")) {
+      res.end(JSON.stringify({
+        url: "/download/latest", version: activeVersion, sha256: activeDigest,
+        format: "bundle.tar.gz", size_bytes: activeBody.length, unpacked_bytes: 4096,
+      }));
+    } else if (req.url === "/download/latest") {
+      downloads++;
+      res.end(activeBody);
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+
+  try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const env = {
+      ZPATCH_HOME: home,
+      ZPATCH_GATEWAY: `http://127.0.0.1:${server.address().port}`,
+      ZPATCH_LICENSE: "fixture-license",
+      ZPATCH_TOKEN: "",
+      ZPATCH_VERSION: "",
+      ZPATCH_HUB_URL: "",
+    };
+
+    // Hub config defaults to https://hub.zainriaz.dev and validates custom URLs.
+    const defaultHub = await run(["config", "get", "hub", "--json"], env);
+    assert.equal(defaultHub.code, 0, defaultHub.err);
+    assert.deepEqual(JSON.parse(defaultHub.out), { hub: "https://hub.zainriaz.dev", hub_source: "builtin_default" });
+
+    const badHub = await run(["config", "set", "hub", "http://evil.example.com"], env);
+    assert.equal(badHub.code, 3);
+    const customHub = await run(["config", "set", "hub", "https://hub.example.org"], env);
+    assert.equal(customHub.code, 0, customHub.err);
+    const savedHub = await run(["config", "get", "hub"], env);
+    assert.equal(savedHub.out.trim(), "https://hub.example.org");
+
+    // Initial login installs 0.7.2 (1 download).
+    const loginRes = await run(["login"], env);
+    assert.equal(loginRes.code, 0, loginRes.err);
+    assert.equal(downloads, 1);
+
+    // Status verification gate reports verified 0.7.2 and launcher version.
+    const statusRes = await run(["status", "--json"], env);
+    assert.equal(statusRes.code, 0, statusRes.err);
+    const statusJson = JSON.parse(statusRes.out);
+    assert.equal(statusJson.installation, "verified");
+    assert.equal(statusJson.installed_version, "0.7.2");
+    assert.equal(statusJson.launcher_version, pkg.version);
+    assert.equal(statusJson.bundle_sha256, digest1);
+
+    // `zpatch update --check` reports up_to_date without downloading.
+    const checkCurrent = await run(["update", "--check", "--json"], env);
+    assert.equal(checkCurrent.code, 0, checkCurrent.err);
+    assert.equal(JSON.parse(checkCurrent.out).up_to_date, true);
+    assert.equal(downloads, 1);
+
+    // `zpatch update` skips re-downloading when exact version + bundle_sha256 already installed.
+    const skipUpdate = await run(["update"], env);
+    assert.equal(skipUpdate.code, 0, skipUpdate.err);
+    assert.match(skipUpdate.out, /Already up to date: zpatch 0\.7\.2/);
+    assert.equal(downloads, 1);
+
+    // `zpatch update --force` explicitly re-downloads.
+    const forceUpdate = await run(["update", "--force"], env);
+    assert.equal(forceUpdate.code, 0, forceUpdate.err);
+    assert.equal(downloads, 2);
+
+    // When a newer release 0.7.3 appears, `--check` exits 10 without downloading, then `update` upgrades.
+    activeVersion = "0.7.3";
+    activeBody = artifact2;
+    activeDigest = digest2;
+    const checkNew = await run(["update", "--check", "--json"], env);
+    assert.equal(checkNew.code, 10, checkNew.err);
+    assert.equal(JSON.parse(checkNew.out).up_to_date, false);
+    assert.equal(downloads, 2);
+
+    const doUpgrade = await run(["update"], env);
+    assert.equal(doUpgrade.code, 0, doUpgrade.err);
+    assert.match(doUpgrade.out, /Installed zpatch 0\.7\.3/);
+    assert.equal(downloads, 3);
+
+    // Non-interactive uninstall refuses without --yes.
+    const refusedUninstall = await run(["uninstall"], env);
+    assert.equal(refusedUninstall.code, 3);
+    assert.match(refusedUninstall.err, /Pass --yes/);
+
+    // Uninstall --yes --keep-config removes binaries & credentials but keeps config.json.
+    const keepUninstall = await run(["uninstall", "--yes", "--keep-config"], env);
+    assert.equal(keepUninstall.code, 0, keepUninstall.err);
+    assert.match(keepUninstall.out, /kept config\.json/);
+    const afterKeep = await run(["config", "get", "hub"], env);
+    assert.equal(afterKeep.out.trim(), "https://hub.example.org");
+    const statusMissing = await run(["status", "--json"], env);
+    assert.equal(JSON.parse(statusMissing.out).installation, "missing");
+
+    // Full uninstall --yes removes remaining config cleanly.
+    const fullUninstall = await run(["uninstall", "--yes"], env);
+    assert.equal(fullUninstall.code, 0, fullUninstall.err);
   } finally {
     server.close();
     await rm(home, { recursive: true, force: true });

@@ -8,12 +8,13 @@ Use Node.js 22 or later on Windows x64, Linux x64 or ARM64, or macOS with Apple 
 
 ```sh
 npm install --global @zainriazdev/zpatch
-zpatch doctor
-zpatch login
-zpatch --version
+zpatch          # or zpatcher — signs in automatically on first run
+zpatch status
 ```
 
-The first interactive sign-in opens setup after the download is verified. Choose local archives, an SSH connection, or MCP node deployment. Later runs of bare `zpatch` open the cockpit overview. Type `/setup` to revisit the choices.
+> Install globally (`npm install -g @zainriazdev/zpatch`) so `zpatch` and `zpatcher` are available on your `PATH`.
+
+The first interactive sign-in opens setup after the download is verified. Choose local archives, an SSH connection, or MCP node deployment. Later runs of bare `zpatch` (or `zpatcher`) open the cockpit overview. Type `/setup`, `/fleet`, or `/lifecycle` to manage your nodes, Hub, and updates.
 
 To deploy a Linux MCP node, choose **Deploy an MCP node** and open the setup link. Sign in with your Appwrite account, choose a Team, and approve the node endpoint in your browser when the wizard asks. The Team and provider settings go back to the terminal automatically.
 
@@ -27,13 +28,17 @@ The launcher checks your system and install location, downloads the matching nat
 
 | Command | What it does |
 | --- | --- |
-| `zpatch doctor` | Reports the OS, Node.js and hardware architecture, available CPU threads, RAM, Linux libc, disk headroom, and installation integrity. `missing` is expected before the first login. |
+| `zpatch` / `zpatcher` | Signs in and installs automatically on first run, then opens the interactive cockpit. |
+| `zpatch status` / `zpatch version` | Verification gate showing launcher version, verified native binary version & SHA-256, cockpit presence, gateway, and Fleet Hub (`https://hub.zainriaz.dev`). |
+| `zpatch doctor` | Reports OS, Node.js, hardware architecture, CPU/RAM/disk headroom, and full installation integrity as JSON. |
 | `zpatch login` | Signs in through the browser and installs the current native release. |
-| `zpatch update` | Downloads and verifies the current native release. It reuses a valid sign-in when available. |
-| `zpatch --version` | Prints the installed native version, which can differ from the npm launcher version. |
+| `zpatch update` | Checks the remote version first and skips downloading when the verified release is already installed. Supports `--check` (read-only gate) and `--force`. |
+| `zpatch uninstall` | Cleanly removes local cached binaries and credentials (`--keep-config`, `--yes`). |
+| `zpatch --version` | Prints the installed native binary version. |
 | `zpatch --help` | Shows the installed CLI's commands and options. |
 | `zpatch config get default-target --json` | Shows the effective archive member and its source. Works offline before login. |
 | `zpatch config set default-target NAME` | Saves the local default. `zpatch config reset default-target` clears it. |
+| `zpatch config get|set|reset hub` | Gets or sets the default Fleet Hub origin (`https://hub.zainriaz.dev`). |
 
 Use `zpatch run --file sample.zip --replace replacement.txt --dry-run --json` for a single archive. The target comes from `--target`, `ZPATCH_DEFAULT_TARGET`, local config, or `123.txt`, in that order.
 
