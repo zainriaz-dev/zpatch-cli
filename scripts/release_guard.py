@@ -1,6 +1,7 @@
 """Reject exported transcripts and credential material before push or publication."""
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -12,6 +13,10 @@ SECRET = re.compile(
     rb"|(?:xkeysib-[0-9a-fA-F]{40,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|npm_[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35})"
     rb'|(?im:^\s*"?private_key"?\s*:\s*"-----BEGIN [A-Z ]*PRIVATE KEY-----)'
 )
+# This negative contract fixture contains exactly a PEM header in a deliberately
+# forbidden field. It has no key payload. Accept only its audited path and bytes.
+HEADER_FIXTURE = "contracts/fleet/v1/fixtures/invalid/fleet-nodes-secret-field.json"
+HEADER_FIXTURE_SHA256 = "f6f56e2b7d161fecbe4157ff04b7d7506c391dce5302279d274743e0e10bbe31"
 
 
 def git(*args):
@@ -24,6 +29,12 @@ def blocked(name):
     if KEY_PATH.search(name) and not name.endswith((".example", ".sample", ".template", ".tmpl")):
         return "credential path"
     return None
+
+
+def credential_signature(name, raw):
+    if not SECRET.search(raw):
+        return False
+    return name != HEADER_FIXTURE or hashlib.sha256(raw).hexdigest() != HEADER_FIXTURE_SHA256
 
 
 def scan(revisions):
@@ -49,10 +60,12 @@ def scan(revisions):
         name = path.decode("utf-8", errors="strict")
         ref = f"{revision}:{name}"
         blob = git("rev-parse", "--verify", ref).strip()
-        if blob in checked:
+        # The known fixture is the sole path-dependent exception to deduplication.
+        identity = (blob, name == HEADER_FIXTURE)
+        if identity in checked:
             continue
-        checked.add(blob)
-        if SECRET.search(git("cat-file", "blob", blob.decode("ascii"))):
+        checked.add(identity)
+        if credential_signature(name, git("cat-file", "blob", blob.decode("ascii"))):
             errors.add((name, "credential signature"))
     return errors, len(paths)
 

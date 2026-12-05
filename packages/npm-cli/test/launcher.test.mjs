@@ -173,7 +173,7 @@ test("installed launcher forwards native file and target flags and the default e
   try {
     const install = join(home, "local-fixture");
     const executable = join(install, process.platform === "win32" ? "zpatch.exe" : "zpatch");
-    await mkdir(install);
+    await mkdir(install, { mode: 0o700 });
     await copyFile(process.env.ZPATCH_TARGET_TEST_CLI, executable);
     await chmod(executable, 0o700);
     await writeFile(join(home, "credentials.json"), JSON.stringify({
@@ -192,6 +192,14 @@ test("installed launcher forwards native file and target flags and the default e
       const row = JSON.parse(result.out);
       assert.equal(row.target, name);
       assert.equal(row.target_source, source);
+    }
+    if (process.env.ZPATCH_TARGET_TEST_COCKPIT) {
+      const companion = join(install, process.platform === "win32" ? "zpatch-cockpit.exe" : "zpatch-cockpit");
+      await copyFile(process.env.ZPATCH_TARGET_TEST_COCKPIT, companion);
+      await chmod(companion, 0o700);
+      const result = await run(["fleet", "--help"], env);
+      assert.equal(result.code, 0, result.err);
+      assert.match(result.out, /open the interactive fleet wizard/);
     }
   } finally {
     await rm(home, { recursive: true, force: true });
