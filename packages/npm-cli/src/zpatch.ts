@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.6",
+    date: "2026-12-10",
+    title: "Public Docs Platform, Fleet Hub Infrastructure in Git & Update Loop Fix",
+    highlights: [
+      "Fixed a runaway `zpatch update --check` loop on provisioned nodes, where the cockpit handed update back to the native CLI; hand-offs are now marked and never repeat.",
+      "Updated serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).",
+      "Rebuilt the public docs at hub.zainriaz.dev/docs with lossless 4K slides served from the docs host, share cards, and versioned link previews.",
+      "Added the Fleet Hub host configuration to git (units, settings templates, checksummed install with rollback, headless spoke enrollment, encrypted R2 backups).",
+    ],
+  },
+  {
     version: "0.7.5",
     date: "2026-12-05",
     title: "CLI Auth Vault, Redis State Cache, Live Fleet DB Sync & Setup Hub",
