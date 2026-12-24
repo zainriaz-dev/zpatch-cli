@@ -38,6 +38,15 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.16",
+    date: "2026-12-25",
+    title: "Sign-ins Survive a Server Restart",
+    highlights: [
+      "A server restart in the middle of a token refresh no longer signs you out. Real replays still do.",
+      "If the account cannot be checked for a moment, the server asks the app to try again and keeps the login.",
+    ],
+  },
+  {
     version: "0.7.15",
     date: "2026-12-24",
     title: "Signed Agent Updates, Readable Docs for Agents",
