@@ -38,6 +38,95 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.15",
+    date: "2026-12-24",
+    title: "Signed Agent Updates, Readable Docs for Agents",
+    highlights: [
+      "Fleet agents can update themselves from a signed release, and go back to the previous binary if a check fails.",
+      "The launcher opens sessions that the cockpit sealed on Windows, and zpatch programs no longer refresh the same session at the same time.",
+      "Release downloads use signed, single-use tickets.",
+      "The docs' llms.txt links work, and agents get clean Markdown for every page.",
+    ],
+  },
+  {
+    version: "0.7.14",
+    date: "2026-12-12",
+    title: "Docs Page Analytics, Public Release",
+    highlights: [
+      "Ships v0.7.13 to every channel: docs MCP analytics, the Codex docs-mcp fix and the sparse-copy disk fix.",
+      "Cookieless, self-hosted page analytics for the docs (Umami on the Hub, first-party paths only).",
+      "The docs MCP report prints its PDF on the server, splits server errors from client errors and never projects from less than a day of data.",
+      "The MCP tool table reads correctly in the Markdown that agents get.",
+    ],
+  },
+  {
+    version: "0.7.13",
+    date: "2026-12-11",
+    title: "Docs MCP Analytics",
+    highlights: [
+      "Docs MCP analytics: a private per-request access log, a load test that measures the warm cache against no cache in CPU, memory and bytes, and a Firecrawl-written report printed to PDF.",
+      "Codex shows the docs MCP as connected: use https://docs-mcp.zainriaz.dev/mcp, which needs no sign-in.",
+      "Atomic copy no longer fills the disk when the source is a sparse file.",
+    ],
+  },
+  {
+    version: "0.7.12",
+    date: "2026-12-11",
+    title: "Docs Search Fix",
+    highlights: [
+      "Docs MCP search: asking which tools the docs MCP has now returns the Tools section, because multi-word aliases such as Model Context Protocol count only as a whole.",
+      "Includes v0.7.11 (Hub only until now): the docs MCP's own host and the new Connect your agent page.",
+    ],
+  },
+  {
+    version: "0.7.11",
+    date: "2026-12-11",
+    title: "Docs MCP Launch",
+    highlights: [
+      "The docs MCP has its own host, https://docs-mcp.zainriaz.dev/mcp, with no OAuth metadata, so Codex connects without a login prompt.",
+      "Connect your agent shows real agent icons, each client's exact config file for your OS, a merge that keeps your other servers, one-click Cursor and VS Code installs, and a prompt your agent can follow.",
+      "Sharper docs MCP answers: find_patterns returns only strong matches with scores, kinds accepts everyday names, and include_text says when a section came back whole.",
+    ],
+  },
+  {
+    version: "0.7.10",
+    date: "2026-12-11",
+    title: "Connect Your Agent",
+    highlights: [
+      "The docs announce the docs MCP and open with it, and a four-step flow connects Claude Code, Codex, Cursor, VS Code, OpenCode, Gemini CLI or Antigravity, with a live search right on the page.",
+      "The local stack keeps the cache engine that owns its data, so installing Valkey next to it no longer stops the platform.",
+    ],
+  },
+  {
+    version: "0.7.9",
+    date: "2026-12-11",
+    title: "Go Security Update",
+    highlights: [
+      "Built with Go 1.27.5 and golang.org/x/net v0.64.0, fixing six Go advisories published on 11 December 2026.",
+      "The cockpit shows its real version in /whats-new and zpatch map headers (it said 0.7.5).",
+    ],
+  },
+  {
+    version: "0.7.8",
+    date: "2026-12-11",
+    title: "Docs MCP Fixes",
+    highlights: [
+      "The docs MCP accepts bundles with embeddings again: the model is matched by the SHA-256 of its weights, not its name.",
+      "Opening hub.zainriaz.dev/docs/mcp in a browser shows the docs page again; MCP clients still get the endpoint.",
+    ],
+  },
+  {
+    version: "0.7.7",
+    date: "2026-12-10",
+    title: "Docs MCP, Codebase Map & Agent Skills",
+    highlights: [
+      "Added a read-only docs MCP at hub.zainriaz.dev/docs/mcp: search, pages, workflows, slides and design patterns from a signed bundle, with a Valkey warm cache.",
+      "Added `zpatch map`, a token-budgeted map of any codebase's definitions and most-used symbols, with a local MCP server (`zpatch map --mcp`).",
+      "Added the zpatch-docs-research, zpatch-mcp-builder and zpatch-codebase-map skills and the zpatch-docs agent plugin for Claude Code, Codex, OpenCode, Gemini CLI and Antigravity.",
+      "Docs pages now answer `Accept: text/markdown` with Markdown, and Firecrawl renders the live pages at build time.",
+    ],
+  },
+  {
     version: "0.7.6",
     date: "2026-12-10",
     title: "Public Docs Platform, Fleet Hub Infrastructure in Git & Update Loop Fix",
@@ -428,6 +517,32 @@ async function osVaultDelete(entry: string): Promise<void> {
   }
 }
 
+// On Windows the cockpit and zpatch Desktop seal `vault/<entry>.key` with DPAPI
+// for the current user (entropy "zpatch-cockpit/vault/v1",
+// services/tui-go/internal/state/vault_windows.go). The launcher's own file
+// vault writes plain JSON (0600). Read both, so a session sealed by the
+// cockpit or the desktop opens here and is never mistaken for a missing key.
+const dpapiEntropy = "zpatch-cockpit/vault/v1";
+
+async function readVaultKeyFile(path: string): Promise<string> {
+  const raw = await readFile(path);
+  const text = raw.toString("utf8").trimStart();
+  if (text.startsWith("{")) return raw.toString("utf8");
+  if (process.platform !== "win32") throw Error("vault key file is not JSON");
+  const powershell = join(process.env.SystemRoot || "C:/Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = "Add-Type -AssemblyName System.Security;" +
+    "$b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());" +
+    `$e=[Text.Encoding]::UTF8.GetBytes('${dpapiEntropy}');` +
+    "[Console]::Out.Write([Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect($b,$e,'CurrentUser')))";
+  const res = await runSubprocess(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    stdin: raw.toString("base64"),
+    timeoutMs: 15_000,
+    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA, TEMP: process.env.TEMP, TMP: process.env.TMP },
+  });
+  if (res.code !== 0 || !res.stdout.trim()) throw Error("DPAPI could not open the vault key file");
+  return Buffer.from(res.stdout.trim(), "base64").toString("utf8");
+}
+
 async function readOrCreateVaultKey(entry: string): Promise<{ record: KeyRecord; kind: "keychain" | "file"; backend: string }> {
   const fromOS = await osVaultGet(entry);
   if (fromOS) {
@@ -440,7 +555,7 @@ async function readOrCreateVaultKey(entry: string): Promise<{ record: KeyRecord;
   }
   const keyPath = join(vaultDir, `${entry}.key`);
   try {
-    const raw = await readFile(keyPath, "utf8");
+    const raw = await readVaultKeyFile(keyPath);
     const parsed = JSON.parse(raw) as KeyRecord;
     if (parsed.zpatch_session_key === 1 && parsed.generation && Buffer.from(parsed.key, "base64").length === 32) {
       // Promote to OS keychain once the native helper is available.
@@ -516,7 +631,7 @@ async function loadSealedSession(profile: string, kind: "gateway" | "hub" = "gat
   }
   if (!record) {
     try {
-      const parsed = JSON.parse(await readFile(join(vaultDir, `${entry}.key`), "utf8")) as KeyRecord;
+      const parsed = JSON.parse(await readVaultKeyFile(join(vaultDir, `${entry}.key`))) as KeyRecord;
       if (parsed.generation === env.generation) record = parsed;
     } catch {
       return null;
