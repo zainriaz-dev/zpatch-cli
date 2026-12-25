@@ -38,6 +38,15 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.17",
+    date: "2026-12-26",
+    title: "Clear Roles in Fleet Setup",
+    highlights: [
+      "Fleet setup shows each host's role and its live status in separate columns, so a spoke that is online still reads as a spoke.",
+      "Marking a row as the Hub now says that setup skips it and installs nothing there.",
+    ],
+  },
+  {
     version: "0.7.16",
     date: "2026-12-25",
     title: "Sign-ins Survive a Server Restart",
