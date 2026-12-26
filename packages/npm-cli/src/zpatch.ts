@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.22",
+    date: "2026-12-26",
+    title: "Sign-in fixed",
+    highlights: [
+      "The copy-code sign-in to the Hub works in /fleet, /account and zpatch login --hub --copy-code.",
+      "Open in browser and Copy link are buttons on the /fleet sign-in page.",
+      "The sign-in link opens and copies whole, wherever you click it.",
+      "Pasting a code on /account and the mouse on /clients work.",
+    ],
+  },
+  {
     version: "0.7.21",
     date: "2026-12-26",
     title: "Server packages",
