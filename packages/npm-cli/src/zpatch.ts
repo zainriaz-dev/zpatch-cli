@@ -38,6 +38,15 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.18",
+    date: "2026-12-26",
+    title: "One Row per Server in Fleet Setup",
+    highlights: [
+      "Fleet setup lists each server once, so probing a host that is already on the Hub finishes instead of running for ever.",
+      "The cursor and an open trust panel stay on their server when the node list changes.",
+    ],
+  },
+  {
     version: "0.7.17",
     date: "2026-12-26",
     title: "Clear Roles in Fleet Setup",
