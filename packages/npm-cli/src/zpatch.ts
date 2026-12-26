@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.20",
+    date: "2026-12-26",
+    title: "MCPs in your AI clients",
+    highlights: [
+      "Open /clients to set up the Hub, Tool Studio and Docs MCPs in Claude Code, Codex, Cursor, Antigravity, Copilot, OpenCode, Gemini CLI and Devin, one press each.",
+      "New: the Docs MCP. Your agents look up how zpatch works before they build.",
+      "Signing in is its own step and asks before it opens your browser.",
+      "Fixed on Windows: agents keep their Tool Studio after updates. If you connected one with v0.7.19, run zpatch clients add studio once.",
+    ],
+  },
+  {
     version: "0.7.19",
     date: "2026-12-26",
     title: "Tool Studio",

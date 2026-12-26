@@ -39,6 +39,8 @@ The launcher checks your system and install location, downloads the matching nat
 | `zpatch update` | Checks the remote version first, skips downloading when the verified release is already installed (including legacy `bundle_sha256` backfill), and checks/upgrades `@zainriazdev/zpatch` launcher drift. Supports `--check`, `--force`, `--json`, `--no-self-update`, `--reauth`. |
 | `zpatch uninstall` / `zpatch --uninstall` | Cleanly removes local binaries, sessions, cache, and OS keychain entries across Windows, macOS, and Linux (`--keep-config`, `--keep-keychain`, `--purge`, `--dry-run`, `--global`, `--yes`). |
 | `zpatch whats-new` / `zpatch changelog` | Shows release notes (`--all`, `--json`, or `--whats-new`; `/whats-new` inside the cockpit). |
+| `zpatch clients` | Finds the AI clients on this computer. `zpatch clients add hub`, `add studio` or `add docs` sets up one of zpatch's MCPs in them. |
+| `zpatch studio` | Your own sandboxed tools for AI agents (`/studio` inside the cockpit). |
 | `zpatch --version` | Prints the installed native binary version. |
 | `zpatch --help` | Shows the installed CLI's commands and options. |
 | `zpatch config get default-target --json` | Shows the effective archive member and its source. Works offline before login. |
