@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.23",
+    date: "2026-12-27",
+    title: "Your tools on every server",
+    highlights: [
+      "A tool you build and approve once on your Hub runs on all your servers.",
+      "/hub-studio sets up the Hub for your tools and their languages.",
+      "zpatch fleet update brings the agents on your servers up to date, one server first.",
+      "A failed or paused rollout says why, in the server's own words.",
+    ],
+  },
+  {
     version: "0.7.22",
     date: "2026-12-26",
     title: "Sign-in fixed",
