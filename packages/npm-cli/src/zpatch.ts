@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.19",
+    date: "2026-12-26",
+    title: "Tool Studio",
+    highlights: [
+      "Your coding agent can build its own tools: tested in a sandbox, approved by you where it matters, live in every connected agent without a restart.",
+      "Open /studio to switch any tool on or off, sort, edit and publish tools, and install the languages they are written in.",
+      "Run a studio next to a Hub to share tools with the whole team.",
+      "Native builds for Intel Macs, next to Apple silicon.",
+    ],
+  },
+  {
     version: "0.7.18",
     date: "2026-12-26",
     title: "One Row per Server in Fleet Setup",
@@ -286,8 +297,8 @@ function verifyNativeVersion(executable: string): Promise<string | null> {
 
 export function detectDevice(os: string, arch: string, glibc?: string, objects = "") {
   const platform = `${os}-${arch}`;
-  if (!["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"].includes(platform))
-    throw Error("supported platforms are linux-x64, linux-arm64, darwin-arm64 and win32-x64");
+  if (!["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64", "win32-x64"].includes(platform))
+    throw Error("supported platforms are linux-x64, linux-arm64, darwin-arm64, darwin-x64 and win32-x64");
   if (os !== "linux") return { platform, arch, libc: null };
   const libc = glibc ? "glibc" : /(?:ld-musl-|libc\.musl-)/.test(objects) ? "musl" : null;
   if (!libc) throw Error("could not determine Linux libc");
@@ -1096,7 +1107,7 @@ function downloadURL(raw: unknown, server: URL) {
   if (typeof raw !== "string") throw Error("invalid download URL");
   const url = new URL(raw, server);
   const gcs = url.origin === "https://storage.googleapis.com" &&
-    /^\/[a-z0-9][a-z0-9.-]+\/releases\/(?:linux-x64|linux-arm64|darwin-arm64|win32-x64)\/[0-9A-Za-z.-]+\/bundle\.tar\.gz$/.test(url.pathname) &&
+    /^\/[a-z0-9][a-z0-9.-]+\/releases\/(?:linux-x64|linux-arm64|darwin-arm64|darwin-x64|win32-x64)\/[0-9A-Za-z.-]+\/bundle\.tar\.gz$/.test(url.pathname) &&
     url.searchParams.get("X-Goog-Algorithm") === "GOOG4-RSA-SHA256" && url.searchParams.has("X-Goog-Signature");
   const local = url.origin === server.origin && url.pathname.startsWith("/download/");
   if ((!gcs && !local) || url.username || url.password || url.hash) throw Error("unexpected download origin or path");

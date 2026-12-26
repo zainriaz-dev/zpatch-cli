@@ -4,7 +4,7 @@ Install and run zpatch, a command-line tool for updating entries across ZIP and 
 
 ## Get started
 
-Use Node.js 22 or later on Windows x64, Linux x64 or ARM64, or macOS with Apple silicon.
+Use Node.js 22 or later on Windows x64, Linux x64 or ARM64, or macOS on Apple silicon or Intel.
 
 ```sh
 npm install --global @zainriazdev/zpatch

@@ -112,9 +112,9 @@ test("OS, architecture and libc support matrix", () => {
     assert.equal(detectDevice("linux", arch, undefined, "/lib/ld-musl-aarch64.so.1").libc, "musl");
   }
   assert.equal(detectDevice("win32", "x64").platform, "win32-x64");
-  assert.equal(detectDevice("darwin", "arm64").platform, "darwin-arm64");
+  for (const arch of ["arm64", "x64"]) assert.equal(detectDevice("darwin", arch).platform, "darwin-" + arch);
   assert.throws(() => detectDevice("linux", "x64"), /determine Linux libc/);
-  for (const [os, arch] of [["freebsd", "x64"], ["linux", "ia32"], ["darwin", "x64"], ["win32", "arm64"]]) {
+  for (const [os, arch] of [["freebsd", "x64"], ["linux", "ia32"], ["darwin", "ia32"], ["win32", "arm64"]]) {
     assert.throws(() => detectDevice(os, arch), /supported platforms/);
   }
 });
