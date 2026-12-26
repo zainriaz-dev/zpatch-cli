@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.21",
+    date: "2026-12-26",
+    title: "Server packages",
+    highlights: [
+      "zpatch installs what your servers need: /fleet shows what each one lacks, such as 7-Zip, and adds it when you press Enter.",
+      "Open /packages later to look again, or add a package of your own by name.",
+      "Nothing is removed, no service is restarted, and the server finishes even if your connection drops.",
+      "From a shell: zpatch fleet packages all, then zpatch fleet packages add SERVER.",
+    ],
+  },
+  {
     version: "0.7.20",
     date: "2026-12-26",
     title: "MCPs in your AI clients",
