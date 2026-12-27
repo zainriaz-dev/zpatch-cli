@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.24",
+    date: "2026-12-27",
+    title: "All your servers on one page",
+    highlights: [
+      "/servers, or Ctrl+G: every server and your Hub, with what each one has and lacks.",
+      "Install, update or start what is missing on a server, right from that page.",
+      "Use the whole cockpit on your Hub or any other server, and switch back at any time.",
+      "An ended Hub sign-in is renewed where you are, and your work goes on.",
+    ],
+  },
+  {
     version: "0.7.23",
     date: "2026-12-27",
     title: "Your tools on every server",
