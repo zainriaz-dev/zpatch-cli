@@ -38,6 +38,16 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.26",
+    date: "2026-12-30",
+    title: "Your Hub can move",
+    highlights: [
+      "Servers are known by their own ID, so one that moved to a new address or SSH name stays the same server.",
+      "Say once where your Hub runs: press f on /servers, or run zpatch servers hub NAME.",
+      "Servers behind another server work in /fleet, with ProxyJump or ProxyCommand.",
+    ],
+  },
+  {
     version: "0.7.25",
     date: "2026-12-28",
     title: "The same tools on many servers",
