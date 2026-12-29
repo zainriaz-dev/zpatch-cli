@@ -38,6 +38,17 @@ type ReleaseNote = {
 
 export const CHANGELOG: ReleaseNote[] = [
   {
+    version: "0.7.25",
+    date: "2026-12-28",
+    title: "The same tools on many servers",
+    highlights: [
+      "/install: choose the tools first, then the servers, and install all of it in one go.",
+      "Go, C, C++, Rust and Java now install on servers like Fly Sprites too.",
+      "Leave the page while it works: /install brings you back, with a log for every server.",
+      "Enter alone no longer deletes, and zpatch asks before it quits during an installation.",
+    ],
+  },
+  {
     version: "0.7.24",
     date: "2026-12-27",
     title: "All your servers on one page",

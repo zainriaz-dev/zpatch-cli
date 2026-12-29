@@ -40,6 +40,7 @@ The launcher checks your system and install location, downloads the matching nat
 | `zpatch uninstall` / `zpatch --uninstall` | Cleanly removes local binaries, sessions, cache, and OS keychain entries across Windows, macOS, and Linux (`--keep-config`, `--keep-keychain`, `--purge`, `--dry-run`, `--global`, `--yes`). |
 | `zpatch whats-new` / `zpatch changelog` | Shows release notes (`--all`, `--json`, or `--whats-new`; `/whats-new` inside the cockpit). |
 | `zpatch servers` | Shows every server and the Hub, installs what is missing there, and lets you work on one of them (`Ctrl+G` inside the cockpit). |
+| `zpatch servers install` | Installs Go, Rust, Java, 7-Zip and more on several servers at once: choose the tools, then the servers. For scripts: `zpatch servers install go rust --on n01,n02`. |
 | `zpatch clients` | Finds the AI clients on this computer. `zpatch clients add hub`, `add studio` or `add docs` sets up one of zpatch's MCPs in them. |
 | `zpatch studio` | Your own sandboxed tools for AI agents (`/studio` inside the cockpit). |
 | `zpatch --version` | Prints the installed native binary version. |
